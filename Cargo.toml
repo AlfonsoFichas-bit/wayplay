@@ -1,0 +1,30 @@
+[package]
+name = "wayplay"
+version = "0.1.0"
+edition = "2024"
+description = "Music widget for Manjaro Sway desktop with VFD aesthetic"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = "0.3"
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "canvas",
+    "image-without-codecs",
+    "crisp",
+    "wayland",
+    "tokio",
+] }
+iced_layershell = { version = "0.19.1", default-features = false }
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+] }
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = "3.5"
+zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy"] }

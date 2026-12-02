@@ -1,0 +1,181 @@
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use futures_util::sink::SinkExt;
+use futures_util::stream::{Stream, StreamExt};
+use iced::futures::channel::mpsc::Sender;
+use iced::stream;
+use tracing::{debug, info, warn};
+use zbus::fdo::DBusProxy;
+use zbus::message::Type as MsgType;
+use zbus::{Connection, MatchRule, MessageStream};
+
+use crate::error::WayplayError;
+use crate::mpris::client::{
+    list_player_names, read_playback_status, read_player_snapshot, read_position_us,
+};
+use crate::mpris::model::{
+    PlaybackStatus, PlayerSnapshot, is_valid_player_bus_name, select_active_player,
+};
+
+const POLL_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Events emitted from the MPRIS background service to the UI.
+#[derive(Debug, Clone)]
+pub enum MprisEvent {
+    Snapshot(Option<PlayerSnapshot>),
+}
+
+/// Iced subscription stream producing MPRIS player snapshots.
+pub fn mpris_subscription() -> impl Stream<Item = MprisEvent> {
+    stream::channel(32, async |mut output| {
+        let mut backoff = Duration::from_secs(1);
+
+        loop {
+            match run_mpris_loop(&mut output).await {
+                Ok(()) => break,
+                Err(err) => {
+                    warn!(error = %err, delay_s = backoff.as_secs(), "MPRIS session loop disconnected; retrying");
+                    let _ = output.send(MprisEvent::Snapshot(None)).await;
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                }
+            }
+        }
+    })
+}
+
+async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayError> {
+    let conn = Connection::session().await?;
+    let dbus = DBusProxy::new(&conn).await?;
+
+    let mut name_changes = dbus.receive_name_owner_changed().await?;
+
+    let props_rule = MatchRule::builder()
+        .msg_type(MsgType::Signal)
+        .interface("org.freedesktop.DBus.Properties")
+        .member("PropertiesChanged")
+        .path("/org/mpris/MediaPlayer2")
+        .build()?;
+    let mut prop_changes = MessageStream::for_match_rule(props_rule, &conn, None).await?;
+
+    let seek_rule = MatchRule::builder()
+        .msg_type(MsgType::Signal)
+        .interface("org.mpris.MediaPlayer2.Player")
+        .member("Seeked")
+        .path("/org/mpris/MediaPlayer2")
+        .build()?;
+    let mut seek_changes = MessageStream::for_match_rule(seek_rule, &conn, None).await?;
+
+    let mut players: BTreeMap<String, PlaybackStatus> = BTreeMap::new();
+    for bus_name in list_player_names(&dbus).await? {
+        let status = read_playback_status(&conn, &bus_name)
+            .await
+            .unwrap_or(PlaybackStatus::Stopped);
+        players.insert(bus_name, status);
+    }
+
+    let mut last_active: Option<String> = None;
+    let mut current_snapshot = refresh_active(&conn, &players, None, &mut last_active).await;
+    info!(
+        players = players.len(),
+        active = ?current_snapshot.as_ref().map(|s| &s.bus_name),
+        "MPRIS watcher initialized"
+    );
+    let _ = output
+        .send(MprisEvent::Snapshot(current_snapshot.clone()))
+        .await;
+
+    let mut poll_ticker = tokio::time::interval(POLL_POSITION_INTERVAL);
+    poll_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            maybe_sig = name_changes.next() => {
+                let Some(sig) = maybe_sig else {
+                    return Err(WayplayError::DBus(zbus::Error::Failure(
+                        String::from("NameOwnerChanged stream ended"),
+                    )));
+                };
+                if let Ok(args) = sig.args() {
+                    let name = args.name().to_string();
+                    if is_valid_player_bus_name(&name) {
+                        if args.new_owner().is_some() {
+                            let status = read_playback_status(&conn, &name)
+                                .await
+                                .unwrap_or(PlaybackStatus::Stopped);
+                            debug!(%name, ?status, "MPRIS player appeared");
+                            players.insert(name, status);
+                        } else {
+                            debug!(%name, "MPRIS player disappeared");
+                            players.remove(&name);
+                        }
+                        current_snapshot = refresh_active(&conn, &players, None, &mut last_active).await;
+                        let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
+                    }
+                }
+            }
+            maybe_msg = prop_changes.next() => {
+                if maybe_msg.is_none() {
+                    return Err(WayplayError::DBus(zbus::Error::Failure(
+                        String::from("PropertiesChanged stream ended"),
+                    )));
+                }
+                for (name, status) in &mut players {
+                    if let Ok(new_status) = read_playback_status(&conn, name).await {
+                        *status = new_status;
+                    }
+                }
+                current_snapshot = refresh_active(&conn, &players, None, &mut last_active).await;
+                let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
+            }
+            maybe_seek = seek_changes.next() => {
+                if maybe_seek.is_none() {
+                    return Err(WayplayError::DBus(zbus::Error::Failure(
+                        String::from("Seeked stream ended"),
+                    )));
+                }
+                if let Some(snap) = current_snapshot.as_mut()
+                    && let Ok(pos) = read_position_us(&conn, &snap.bus_name).await
+                {
+                    snap.position_us = pos;
+                    snap.position_at = Instant::now();
+                    let _ = output.send(MprisEvent::Snapshot(Some(snap.clone()))).await;
+                }
+            }
+            _ = poll_ticker.tick() => {
+                if let Some(snap) = current_snapshot.as_mut()
+                    && snap.status == PlaybackStatus::Playing
+                    && let Ok(pos) = read_position_us(&conn, &snap.bus_name).await
+                {
+                    snap.position_us = pos;
+                    snap.position_at = Instant::now();
+                    let _ = output.send(MprisEvent::Snapshot(Some(snap.clone()))).await;
+                }
+            }
+        }
+    }
+}
+
+async fn refresh_active(
+    conn: &Connection,
+    players: &BTreeMap<String, PlaybackStatus>,
+    preferred: Option<&str>,
+    last_active: &mut Option<String>,
+) -> Option<PlayerSnapshot> {
+    let candidates: Vec<(String, PlaybackStatus)> =
+        players.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    let available: Vec<String> = candidates.iter().map(|(k, _)| k.clone()).collect();
+
+    let selected = select_active_player(&candidates, preferred, last_active.as_deref())?;
+    *last_active = Some(selected.clone());
+
+    match read_player_snapshot(conn, &selected, available).await {
+        Ok(snap) => Some(snap),
+        Err(err) => {
+            debug!(player = %selected, error = %err, "failed to read MPRIS snapshot");
+            None
+        }
+    }
+}
