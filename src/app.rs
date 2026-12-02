@@ -4,15 +4,19 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use iced::widget::image;
 use iced::{Color, Element, Subscription, Task, Theme};
-use iced_layershell::to_layer_message;
+use iced_layershell::{actions::ActionCallback, to_layer_message};
 use tracing::{debug, warn};
 
 use crate::artwork::{ArtStyle, default_cache_dir, load_artwork};
-use crate::mpris::{MprisEvent, PlaybackStatus, PlayerSnapshot, mpris_subscription};
+use crate::mpris::{
+    ControlCommand, MprisEvent, PlaybackStatus, PlayerSnapshot, ServiceCommand, mpris_subscription,
+};
 use crate::ui::card::{self, CardCaches};
-use crate::ui::theme::{ART_RADIUS, ART_SIZE, VfdPalette};
+use crate::ui::theme::{ART_RADIUS, ART_SIZE, CARD_HEIGHT, CARD_WIDTH, VfdPalette};
 
 const ART_CACHE_MAX_MB: u64 = 50;
+/// Phase 4 will read this from `~/.config/wayplay/config.toml`.
+pub(crate) const CONTROLS_ENABLED: bool = true;
 
 /// Application state managed exclusively by the iced update loop.
 pub struct WayplayApp {
@@ -53,6 +57,8 @@ pub enum Message {
         result: Result<image::Handle, String>,
     },
     Tick(Instant),
+    Control(ControlCommand),
+    CyclePlayer,
 }
 
 pub fn namespace() -> String {
@@ -78,7 +84,24 @@ pub fn subscription(state: &WayplayApp) -> Subscription<Message> {
         Duration::from_secs(15)
     };
     let ticker = iced::time::every(tick_period).map(Message::Tick);
-    Subscription::batch([mpris, ticker])
+
+    // One-shot subscription: restrict input to the bottom button bar (46px) and
+    // leave the rest of the card click-through. When controls are disabled the
+    // region stays empty so the whole surface remains transparent to input.
+    let region = Subscription::run(|| {
+        iced::stream::channel(1, async move |mut out| {
+            use futures_util::SinkExt;
+            let _ = out
+                .send(Message::SetInputRegion(ActionCallback::new(|region| {
+                    if CONTROLS_ENABLED {
+                        region.add(0, CARD_HEIGHT as i32 - 46, CARD_WIDTH as i32, 46);
+                    }
+                })))
+                .await;
+        })
+    });
+
+    Subscription::batch([mpris, ticker, region])
 }
 
 pub fn update(state: &mut WayplayApp, message: Message) -> Task<Message> {
@@ -150,6 +173,24 @@ pub fn update(state: &mut WayplayApp, message: Message) -> Task<Message> {
                 .is_some_and(|s| s.status == PlaybackStatus::Playing)
             {
                 state.caches.invalidate_dial();
+            }
+            Task::none()
+        }
+        Message::Control(cmd) => {
+            if state.snapshot.is_some() && !crate::mpris::dispatch(ServiceCommand::Control(cmd)) {
+                warn!("MPRIS control channel is not ready; command dropped");
+            }
+            // The service waits for PropertiesChanged from the player instead of
+            // clearing or optimistically rewriting the current snapshot.
+            Task::none()
+        }
+        Message::CyclePlayer => {
+            if let Some(snap) = state.snapshot.as_ref()
+                && snap.available_players.len() > 1
+                && let Some(next) =
+                    crate::mpris::next_player(&snap.bus_name, &snap.available_players)
+            {
+                let _ = crate::mpris::dispatch(crate::mpris::ServiceCommand::PinPlayer(next));
             }
             Task::none()
         }

@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::sink::SinkExt;
 use futures_util::stream::{Stream, StreamExt};
 use iced::futures::channel::mpsc::Sender;
 use iced::stream;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tracing::{debug, info, warn};
 use zbus::fdo::DBusProxy;
 use zbus::message::Type as MsgType;
@@ -12,7 +14,8 @@ use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::error::WayplayError;
 use crate::mpris::client::{
-    list_player_names, read_playback_status, read_player_snapshot, read_position_us,
+    ControlCommand, list_player_names, read_playback_status, read_player_snapshot,
+    read_position_us, send_command,
 };
 use crate::mpris::model::{
     PlaybackStatus, PlayerSnapshot, is_valid_player_bus_name, select_active_player,
@@ -20,6 +23,28 @@ use crate::mpris::model::{
 
 const POLL_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Commands sent from the UI to the MPRIS service.
+#[derive(Debug, Clone)]
+pub enum ServiceCommand {
+    Control(ControlCommand),
+    PinPlayer(String),
+}
+
+static COMMANDS: OnceLock<Mutex<Option<UnboundedSender<ServiceCommand>>>> = OnceLock::new();
+
+fn command_slot() -> &'static Mutex<Option<UnboundedSender<ServiceCommand>>> {
+    COMMANDS.get_or_init(|| Mutex::new(None))
+}
+
+/// Sends a command to the MPRIS service loop.
+/// Returns `false` if the command channel is not ready.
+pub fn dispatch(cmd: ServiceCommand) -> bool {
+    let slot = command_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    slot.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+}
 
 /// Events emitted from the MPRIS background service to the UI.
 #[derive(Debug, Clone)]
@@ -68,6 +93,13 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
         .build()?;
     let mut seek_changes = MessageStream::for_match_rule(seek_rule, &conn, None).await?;
 
+    // Replace the sender on every (re)connection so the UI never keeps writing
+    // into a channel whose receiver was dropped by a previous loop.
+    let (cmd_tx, mut cmd_rx) = unbounded_channel::<ServiceCommand>();
+    *command_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cmd_tx);
+
     let mut players: BTreeMap<String, PlaybackStatus> = BTreeMap::new();
     for bus_name in list_player_names(&dbus).await? {
         let status = read_playback_status(&conn, &bus_name)
@@ -77,7 +109,9 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
     }
 
     let mut last_active: Option<String> = None;
-    let mut current_snapshot = refresh_active(&conn, &players, None, &mut last_active).await;
+    let mut pinned: Option<String> = None;
+    let mut current_snapshot =
+        refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
     info!(
         players = players.len(),
         active = ?current_snapshot.as_ref().map(|s| &s.bus_name),
@@ -110,8 +144,12 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
                         } else {
                             debug!(%name, "MPRIS player disappeared");
                             players.remove(&name);
+                            // If the pinned player disappeared, clear the pin
+                            if pinned.as_ref() == Some(&name) {
+                                pinned = None;
+                            }
                         }
-                        current_snapshot = refresh_active(&conn, &players, None, &mut last_active).await;
+                        current_snapshot = refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
                         let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
                     }
                 }
@@ -127,7 +165,7 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
                         *status = new_status;
                     }
                 }
-                current_snapshot = refresh_active(&conn, &players, None, &mut last_active).await;
+                current_snapshot = refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
                 let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
             }
             maybe_seek = seek_changes.next() => {
@@ -152,6 +190,29 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
                     snap.position_us = pos;
                     snap.position_at = Instant::now();
                     let _ = output.send(MprisEvent::Snapshot(Some(snap.clone()))).await;
+                }
+            }
+            Some(cmd) = cmd_rx.recv() => {
+                match cmd {
+                    ServiceCommand::Control(ctrl) => {
+                        if let Some(snap) = current_snapshot.as_ref() {
+                            let bus_name = snap.bus_name.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = send_command(bus_name, ctrl).await {
+                                    warn!(error = %err, ?ctrl, "MPRIS control command failed");
+                                }
+                            });
+                            // Do not refresh or clear the snapshot here: the player
+                            // publishes the result through PropertiesChanged, and
+                            // clearing state on command completion can leave the card
+                            // stuck in STANDBY while paused.
+                        }
+                    }
+                    ServiceCommand::PinPlayer(name) => {
+                        pinned = Some(name);
+                        current_snapshot = refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
+                        let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
+                    }
                 }
             }
         }

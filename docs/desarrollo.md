@@ -2,17 +2,17 @@
 
 ## Estado
 
-**Planificado.** No hay crate ni código todavía; esta documentación es la especificación que guiará la implementación. Las versiones de crates se verificaron el 2026-12-01.
+**Fases 0, 1 y 2 implementadas.** El widget muestra la tarjeta VFD con metadatos MPRIS, portada, dial de progreso interpolado, tiempos y botonera interactiva (PREV, PLAY/PAUSE, NEXT, PLAYER) con región de entrada limitada. Las versiones de crates se verificaron el 2026-12-01.
 
 ## Fases
 
-| Fase | Alcance | Criterio de aceptación |
-| --- | --- | --- |
-| 0. Spike | Instalar Rust, `cargo init`, tarjeta VFD `640×172` abajo a la derecha con `iced_layershell` | Se ve sobre `swaybg`, debajo de una ventana, y `grim` confirma posición y transparencia |
-| 1. MPRIS lectura | Descubrir reproductores, metadatos, estado y portada mini VFD | Vivaldi/YouTube actualiza título, artista y portada mini; sin reproductor hay reloj/placeholder VFD |
-| 2. Progreso y controles | Posición interpolada, dial graduado, tiempos, botonera inferior | Los botones funcionan cuando la tarjeta está visible; el resto sigue click-through |
-| 3. Visualizador | `parec` + FFT + matriz VFD `13×8` + bailarines | Anima solo al reproducir; el proceso de captura se detiene en pausa |
-| 4. Pulido | Config TOML, tema VFD/Waybar opcional, multi-monitor, systemd, README, tests | Instalación reproducible y CPU dentro del objetivo |
+| Fase | Alcance | Criterio de aceptación | Estado |
+| --- | --- | --- | --- |
+| 0. Spike | Instalar Rust, `cargo init`, tarjeta VFD `640×172` abajo a la derecha con `iced_layershell` | Se ve sobre `swaybg`, debajo de una ventana, y `grim` confirma posición y transparencia | ✓ Implementada |
+| 1. MPRIS lectura | Descubrir reproductores, metadatos, estado y portada mini VFD | Vivaldi/YouTube actualiza título, artista y portada mini; sin reproductor hay reloj/placeholder VFD | ✓ Implementada |
+| 2. Progreso y controles | Posición interpolada, dial graduado, tiempos, botonera inferior | Los botones funcionan cuando la tarjeta está visible; el resto sigue click-through | ✓ Implementada |
+| 3. Visualizador | `parec` + FFT + matriz VFD `13×8` + bailarines | Anima solo al reproducir; el proceso de captura se detiene en pausa | Planificada |
+| 4. Pulido | Config TOML, tema VFD/Waybar opcional, multi-monitor, systemd, README, tests | Instalación reproducible y CPU dentro del objetivo | Planificada |
 
 ## Comandos de desarrollo
 

@@ -48,7 +48,7 @@ fn main() -> Result<(), iced_layershell::Error> {
             exclusive_zone: 0,
             keyboard_interactivity: KeyboardInteractivity::None,
             start_mode: StartMode::TargetScreen(output),
-            events_transparent: true,
+            events_transparent: false,
         },
         ..Default::default()
     })

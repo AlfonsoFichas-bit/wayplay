@@ -2,10 +2,10 @@ use std::time::Instant;
 
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, image, row, text};
+use iced::widget::{button, column, container, image, row, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::mpris::{PlaybackStatus, PlayerSnapshot, format_duration};
+use crate::mpris::{ControlCommand, PlaybackStatus, PlayerSnapshot, format_duration};
 use crate::ui::theme::{ART_SIZE, CARD_HEIGHT, CARD_WIDTH, VfdPalette};
 
 /// Shared canvas caches stored in application state.
@@ -30,18 +30,55 @@ impl CardCaches {
     }
 }
 
+/// Dial display mode based on track state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DialMode {
+    /// Determinate progress with known track length (0.0 to 1.0).
+    Determinate(f32),
+    /// Indeterminate for live streams (no known length).
+    Indeterminate,
+    /// Hidden - no dial shown (stopped or no player).
+    Hidden,
+}
+
+/// Resolves the dial mode and its time label from the current snapshot.
+///
+/// Kept as a pure function so the `view` branch and the tests cannot drift
+/// apart. A stopped player is always hidden, even if it still reports a length.
+fn dial_state(snap: &PlayerSnapshot, now: Instant) -> (DialMode, String) {
+    if snap.status == PlaybackStatus::Stopped {
+        return (DialMode::Hidden, String::from("--:-- / --:--"));
+    }
+
+    let len_us = snap.track.as_ref().map_or(0, |t| t.length_us);
+    let pos_us = snap.interpolated_position_us(now);
+
+    if len_us > 0 {
+        let progress = (pos_us as f32 / len_us as f32).clamp(0.0, 1.0);
+        (
+            DialMode::Determinate(progress),
+            format!("{} / {}", format_duration(pos_us), format_duration(len_us)),
+        )
+    } else {
+        (
+            DialMode::Indeterminate,
+            format!("LIVE · {}", format_duration(pos_us)),
+        )
+    }
+}
+
 /// Renders the VFD player card for the current MPRIS snapshot and artwork handle.
-pub fn view<'a, M: 'a>(
+pub fn view<'a>(
     snapshot: Option<&'a PlayerSnapshot>,
     artwork: Option<&'a image::Handle>,
     clock_hhmm: &'a str,
     now: Instant,
     palette: VfdPalette,
     caches: &'a CardCaches,
-) -> Element<'a, M> {
+) -> Element<'a, crate::app::Message> {
     let is_playing = snapshot.is_some_and(|s| s.status == PlaybackStatus::Playing);
 
-    let art_widget: Element<'a, M> = match artwork {
+    let art_widget: Element<'a, crate::app::Message> = match artwork {
         Some(handle) => image(handle.clone())
             .width(ART_SIZE)
             .height(ART_SIZE)
@@ -58,39 +95,27 @@ pub fn view<'a, M: 'a>(
         .into(),
     };
 
-    let (header_left, title_str, subtitle_str, progress, time_str) = match snapshot {
+    let (header_left, title_str, subtitle_str, dial_mode, time_str) = match snapshot {
         Some(snap) => {
             let header = format!("{} · {}", snap.player, snap.status.label());
-            let (title, subtitle, len_us) = match &snap.track {
+            let (title, subtitle) = match &snap.track {
                 Some(t) => (
                     truncate_ellipsis(&t.title, 22),
                     truncate_ellipsis(&t.subtitle(), 34),
-                    t.length_us,
                 ),
                 None => (
                     String::from("NO TRACK"),
                     String::from("Waiting for metadata"),
-                    0,
                 ),
             };
-            let pos_us = snap.interpolated_position_us(now);
-            let (prog, t_str) = if len_us > 0 {
-                (
-                    Some((pos_us as f32 / len_us as f32).clamp(0.0, 1.0)),
-                    format!("{} / {}", format_duration(pos_us), format_duration(len_us)),
-                )
-            } else if snap.status == PlaybackStatus::Playing {
-                (None, format!("LIVE · {}", format_duration(pos_us)))
-            } else {
-                (Some(0.0), String::from("--:-- / --:--"))
-            };
-            (header, title, subtitle, prog, t_str)
+            let (mode, t_str) = dial_state(snap, now);
+            (header, title, subtitle, mode, t_str)
         }
         None => (
             String::from("MPRIS · STANDBY"),
             String::from("WAYPLAY VFD"),
             String::from("No active player"),
-            Some(0.0),
+            DialMode::Hidden,
             String::from("--:-- / --:--"),
         ),
     };
@@ -119,7 +144,7 @@ pub fn view<'a, M: 'a>(
         row![
             Canvas::new(DialProgress {
                 cache: &caches.dial,
-                progress,
+                mode: dial_mode,
                 palette,
             })
             .width(Length::Fill)
@@ -185,37 +210,43 @@ pub fn view<'a, M: 'a>(
         .align_y(Alignment::Center)
         .height(Length::Fill);
 
-    let (can_prev, can_toggle, can_next, player_label) = match snapshot {
-        Some(snap) => {
-            let toggle_on = if is_playing {
-                snap.can_pause
-            } else {
-                snap.can_play
-            };
-            let label = if snap.available_players.len() > 1 {
-                format!("{} ({})", snap.player, snap.available_players.len())
-            } else {
-                snap.player.clone()
-            };
-            (snap.can_go_previous, toggle_on, snap.can_go_next, label)
-        }
-        None => (false, false, false, String::from("NO PLAYER")),
-    };
+    let (can_prev, can_toggle, can_next, player_label) = control_state(snapshot);
+
+    let controls_enabled = crate::app::CONTROLS_ENABLED;
+    let prev_enabled = controls_enabled && can_prev;
+    let toggle_enabled = controls_enabled && can_toggle;
+    let next_enabled = controls_enabled && can_next;
+    let player_enabled =
+        controls_enabled && snapshot.is_some_and(|s| s.available_players.len() > 1);
 
     let controls = row![
-        hw_button(String::from("PREV"), false, can_prev, palette),
+        hw_button(
+            String::from("PREV"),
+            false,
+            prev_enabled,
+            palette,
+            prev_enabled.then_some(crate::app::Message::Control(ControlCommand::Previous)),
+        ),
         hw_button(
             String::from(if is_playing { "PAUSE" } else { "PLAY" }),
             is_playing,
-            can_toggle,
+            toggle_enabled,
             palette,
+            toggle_enabled.then_some(crate::app::Message::Control(ControlCommand::PlayPause)),
         ),
-        hw_button(String::from("NEXT"), false, can_next, palette),
+        hw_button(
+            String::from("NEXT"),
+            false,
+            next_enabled,
+            palette,
+            next_enabled.then_some(crate::app::Message::Control(ControlCommand::Next)),
+        ),
         hw_button(
             player_label,
             snapshot.is_some(),
-            snapshot.is_some(),
-            palette
+            player_enabled,
+            palette,
+            player_enabled.then_some(crate::app::Message::CyclePlayer),
         ),
     ]
     .spacing(8);
@@ -237,40 +268,99 @@ pub fn view<'a, M: 'a>(
         .into()
 }
 
-fn hw_button<'a, M: 'a>(
+/// Resolves which hardware buttons are enabled and the player label.
+fn control_state(snapshot: Option<&PlayerSnapshot>) -> (bool, bool, bool, String) {
+    match snapshot {
+        Some(snap) => {
+            let toggle_on = if snap.status == PlaybackStatus::Playing {
+                snap.can_pause
+            } else {
+                snap.can_play
+            };
+            let label = if snap.available_players.len() > 1 {
+                format!("{} ({})", snap.player, snap.available_players.len())
+            } else {
+                snap.player.clone()
+            };
+            (snap.can_go_previous, toggle_on, snap.can_go_next, label)
+        }
+        None => (false, false, false, String::from("NO PLAYER")),
+    }
+}
+
+/// Creates a hardware-style button with the given properties.
+fn hw_button<'a>(
     label: String,
     active: bool,
     enabled: bool,
     palette: VfdPalette,
-) -> Element<'a, M> {
-    let (fg, border) = if active {
-        (palette.cyan, palette.cyan)
-    } else if enabled {
-        (palette.muted, palette.muted)
+    on_press: Option<crate::app::Message>,
+) -> Element<'a, crate::app::Message> {
+    let (fg, border, bg) = if !enabled {
+        (
+            palette.ghost,
+            palette.ghost,
+            Color::from_rgba(0.0, 0.03, 0.03, 0.65),
+        )
+    } else if active {
+        (
+            palette.cyan,
+            palette.cyan,
+            Color::from_rgba(0.0, 0.05, 0.05, 0.75),
+        )
     } else {
-        (palette.ghost, palette.ghost)
+        (
+            palette.muted,
+            palette.muted,
+            Color::from_rgba(0.0, 0.03, 0.03, 0.65),
+        )
     };
 
-    container(
-        text(truncate_ellipsis(&label, 12))
-            .size(11)
-            .color(fg)
-            .wrapping(Wrapping::None)
-            .width(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Center),
+    let btn = button(
+        container(
+            text(truncate_ellipsis(&label, 12))
+                .size(11)
+                .color(fg)
+                .wrapping(Wrapping::None)
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center),
+        )
+        .width(Length::Fill)
+        .padding([4, 8]),
     )
-    .width(Length::Fill)
-    .padding([4, 8])
-    .style(move |_theme| container::Style {
-        background: Some(Color::from_rgba(0.0, 0.03, 0.03, 0.65).into()),
-        border: iced::Border {
-            color: border,
-            width: 1.0,
-            radius: 2.0.into(),
-        },
-        ..Default::default()
+    .style(move |_theme: &Theme, status| {
+        let mut base = button::Style {
+            background: Some(bg.into()),
+            border: iced::Border {
+                color: border,
+                width: 1.0,
+                radius: 2.0.into(),
+            },
+            text_color: fg,
+            ..button::Style::default()
+        };
+
+        match status {
+            button::Status::Hovered if enabled => {
+                base.border.color = palette.cyan;
+                base.text_color = palette.cyan;
+            }
+            button::Status::Pressed if enabled => {
+                base.background = Some(Color::from_rgba(0.0, 0.07, 0.07, 0.85).into());
+                base.border.color = palette.cyan;
+                base.text_color = palette.cyan;
+            }
+            _ => {}
+        }
+        base
     })
-    .into()
+    .width(Length::Fill);
+
+    if let Some(msg) = on_press {
+        btn.on_press(msg).into()
+    } else {
+        btn.into()
+    }
 }
 
 /// Truncates a string cleanly with `…` if it exceeds `max_chars`.
@@ -364,11 +454,11 @@ impl<Message> canvas::Program<Message> for ArtworkPlaceholder<'_> {
 
 struct DialProgress<'a> {
     cache: &'a canvas::Cache,
-    progress: Option<f32>,
+    mode: DialMode,
     palette: VfdPalette,
 }
 
-impl<Message> canvas::Program<Message> for DialProgress<'_> {
+impl<'a> canvas::Program<crate::app::Message> for DialProgress<'a> {
     type State = ();
 
     fn draw(
@@ -379,6 +469,10 @@ impl<Message> canvas::Program<Message> for DialProgress<'_> {
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry<Renderer>> {
+        if self.mode == DialMode::Hidden {
+            return Vec::new();
+        }
+
         let geom = self.cache.draw(renderer, bounds.size(), |frame| {
             let ticks = 28;
             let step = (bounds.width - 2.0) / ticks as f32;
@@ -388,7 +482,7 @@ impl<Message> canvas::Program<Message> for DialProgress<'_> {
                 let y = bounds.height - h - 2.0;
                 frame.fill_rectangle(Point::new(x, y), Size::new(1.0, h), self.palette.muted);
             }
-            if let Some(p) = self.progress {
+            if let DialMode::Determinate(p) = self.mode {
                 let cursor_x = 1.0 + (bounds.width - 4.0) * p.clamp(0.0, 1.0);
                 frame.fill_rectangle(
                     Point::new(cursor_x, 1.0),
@@ -407,7 +501,7 @@ struct DancersCanvas<'a> {
     palette: VfdPalette,
 }
 
-impl<Message> canvas::Program<Message> for DancersCanvas<'_> {
+impl<'a> canvas::Program<crate::app::Message> for DancersCanvas<'a> {
     type State = ();
 
     fn draw(
@@ -471,7 +565,7 @@ struct EqualizerCanvas<'a> {
     palette: VfdPalette,
 }
 
-impl<Message> canvas::Program<Message> for EqualizerCanvas<'_> {
+impl<'a> canvas::Program<crate::app::Message> for EqualizerCanvas<'a> {
     type State = ();
 
     fn draw(
@@ -517,12 +611,156 @@ impl<Message> canvas::Program<Message> for EqualizerCanvas<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_ellipsis;
+    use super::*;
 
     #[test]
     fn truncates_with_ellipsis_only_when_needed() {
         assert_eq!(truncate_ellipsis("Short", 10), "Short");
         assert_eq!(truncate_ellipsis("Heart 80s Radio", 10), "Heart 80s…");
         assert_eq!(truncate_ellipsis("Exact", 5), "Exact");
+    }
+
+    #[test]
+    fn next_player_rotation() {
+        let players = vec![
+            String::from("org.mpris.MediaPlayer2.vivaldi"),
+            String::from("org.mpris.MediaPlayer2.spotify"),
+            String::from("org.mpris.MediaPlayer2.mpv"),
+        ];
+
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.vivaldi", &players),
+            Some(String::from("org.mpris.MediaPlayer2.spotify"))
+        );
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.spotify", &players),
+            Some(String::from("org.mpris.MediaPlayer2.mpv"))
+        );
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.mpv", &players),
+            Some(String::from("org.mpris.MediaPlayer2.vivaldi"))
+        );
+    }
+
+    #[test]
+    fn next_player_wrap_around() {
+        let players = vec![
+            String::from("org.mpris.MediaPlayer2.a"),
+            String::from("org.mpris.MediaPlayer2.b"),
+        ];
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.b", &players),
+            Some(String::from("org.mpris.MediaPlayer2.a"))
+        );
+    }
+
+    #[test]
+    fn next_player_less_than_two() {
+        let players = vec![String::from("org.mpris.MediaPlayer2.a")];
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.a", &players),
+            None
+        );
+
+        let players: Vec<String> = vec![];
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.a", &players),
+            None
+        );
+    }
+
+    #[test]
+    fn next_player_not_in_list() {
+        let players = vec![
+            String::from("org.mpris.MediaPlayer2.a"),
+            String::from("org.mpris.MediaPlayer2.b"),
+        ];
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.c", &players),
+            None
+        );
+    }
+
+    fn snapshot(status: PlaybackStatus, length_us: Option<u64>) -> PlayerSnapshot {
+        PlayerSnapshot {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            player: String::from("TEST"),
+            track: length_us.map(|len| crate::mpris::model::Track {
+                id: String::from("track"),
+                title: String::from("Track"),
+                artist: String::from("Artist"),
+                album: String::from("Album"),
+                length_us: len,
+                art_url: None,
+            }),
+            status,
+            position_us: 25_000_000,
+            position_at: Instant::now(),
+            rate: 1.0,
+            can_play: true,
+            can_pause: true,
+            can_go_next: true,
+            can_go_previous: true,
+            can_seek: true,
+            available_players: vec![String::from("org.mpris.MediaPlayer2.test")],
+        }
+    }
+
+    #[test]
+    fn controls_follow_can_flags_and_status() {
+        let playing = snapshot(PlaybackStatus::Playing, Some(100_000_000));
+        let (prev, toggle, next, label) = control_state(Some(&playing));
+        assert!(prev && toggle && next);
+        assert_eq!(label, "TEST");
+
+        let paused = snapshot(PlaybackStatus::Paused, Some(100_000_000));
+        let (_, toggle, _, _) = control_state(Some(&paused));
+        assert!(toggle);
+
+        let mut stopped = snapshot(PlaybackStatus::Stopped, Some(100_000_000));
+        stopped.can_play = false;
+        let (_, toggle, _, _) = control_state(Some(&stopped));
+        assert!(!toggle);
+
+        let (prev, toggle, next, label) = control_state(None);
+        assert!(!prev && !toggle && !next);
+        assert_eq!(label, "NO PLAYER");
+    }
+
+    #[test]
+    fn dial_hidden_when_stopped_even_with_length() {
+        let snap = snapshot(PlaybackStatus::Stopped, Some(180_000_000));
+        let (mode, label) = dial_state(&snap, Instant::now());
+        assert_eq!(mode, DialMode::Hidden);
+        assert_eq!(label, "--:-- / --:--");
+    }
+
+    #[test]
+    fn dial_determinate_with_known_length() {
+        let snap = snapshot(PlaybackStatus::Playing, Some(100_000_000));
+        let (mode, label) = dial_state(&snap, Instant::now());
+        match mode {
+            DialMode::Determinate(progress) => {
+                assert!((progress - 0.25).abs() < 0.01, "progress = {progress}");
+            }
+            other => panic!("expected determinate, got {other:?}"),
+        }
+        assert_eq!(label, "0:25 / 1:40");
+    }
+
+    #[test]
+    fn dial_indeterminate_without_length() {
+        let snap = snapshot(PlaybackStatus::Playing, None);
+        let (mode, label) = dial_state(&snap, Instant::now());
+        assert_eq!(mode, DialMode::Indeterminate);
+        assert!(label.starts_with("LIVE · "));
+    }
+
+    #[test]
+    fn dial_stays_indeterminate_when_paused_without_length() {
+        let snap = snapshot(PlaybackStatus::Paused, None);
+        let (mode, label) = dial_state(&snap, Instant::now());
+        assert_eq!(mode, DialMode::Indeterminate);
+        assert!(label.starts_with("LIVE · "));
     }
 }

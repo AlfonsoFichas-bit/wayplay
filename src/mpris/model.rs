@@ -126,6 +126,17 @@ pub fn format_duration(us: u64) -> String {
 }
 
 /// Selects the active player according to preference, playing status, and last active player.
+/// Returns the next player in the list, wrapping around.
+/// Returns `None` if there are fewer than 2 players or if `current` is not in the list.
+pub fn next_player(current: &str, players: &[String]) -> Option<String> {
+    if players.len() < 2 {
+        return None;
+    }
+    let pos = players.iter().position(|p| p == current)?;
+    let next = (pos + 1) % players.len();
+    Some(players[next].clone())
+}
+
 pub fn select_active_player(
     candidates: &[(String, PlaybackStatus)],
     preferred: Option<&str>,

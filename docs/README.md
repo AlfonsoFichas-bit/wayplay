@@ -2,7 +2,7 @@
 
 Widget de música para el fondo de pantalla de **Manjaro Sway**, escrito en Rust.
 
-> **Estado:** diseño/planificado (2026-12-02). Aún no hay código fuente; esta carpeta es la especificación de implementación.
+> **Estado:** Fases 0, 1 y 2 implementadas (2026-12-02). El widget muestra la tarjeta VFD con metadatos MPRIS, portada, dial de progreso interpolado, tiempos y botonera interactiva con región de entrada limitada.
 
 ## Qué es
 

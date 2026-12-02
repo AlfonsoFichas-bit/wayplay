@@ -129,3 +129,37 @@ pub async fn read_position_us(conn: &Connection, bus_name: &str) -> Result<u64, 
     let pos = proxy.position().await?;
     Ok(u64::try_from(pos).unwrap_or(0))
 }
+
+/// Control commands that can be sent to an MPRIS player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlCommand {
+    Previous,
+    PlayPause,
+    Next,
+}
+
+/// Sends a control command to the specified MPRIS player.
+/// Opens a new session connection, invokes the method, and closes the connection.
+pub async fn send_command(bus_name: String, cmd: ControlCommand) -> Result<(), String> {
+    let conn = Connection::session()
+        .await
+        .map_err(|e| format!("D-Bus connection failed: {e}"))?;
+    let proxy = MprisPlayerProxy::builder(&conn)
+        .destination(bus_name)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .map_err(|e| format!("Failed to build MPRIS proxy: {e}"))?;
+
+    match cmd {
+        ControlCommand::Previous => proxy
+            .previous()
+            .await
+            .map_err(|e| format!("Previous failed: {e}")),
+        ControlCommand::PlayPause => proxy
+            .play_pause()
+            .await
+            .map_err(|e| format!("PlayPause failed: {e}")),
+        ControlCommand::Next => proxy.next().await.map_err(|e| format!("Next failed: {e}")),
+    }
+}
