@@ -8,6 +8,7 @@ use iced_layershell::{actions::ActionCallback, to_layer_message};
 use tracing::{debug, warn};
 
 use crate::artwork::{ArtStyle, default_cache_dir, load_artwork};
+use crate::audio::{AudioEvent, audio_subscription};
 use crate::mpris::{
     ControlCommand, MprisEvent, PlaybackStatus, PlayerSnapshot, ServiceCommand, mpris_subscription,
 };
@@ -29,6 +30,10 @@ pub struct WayplayApp {
     clock_hhmm: String,
     now: Instant,
     caches: CardCaches,
+    /// Current audio bands for the visualizer (13 bands, 0.0..=1.0)
+    audio_bands: [f32; 13],
+    /// Frame counter for dancer animation
+    dance_frame: u64,
 }
 
 impl Default for WayplayApp {
@@ -43,6 +48,8 @@ impl Default for WayplayApp {
             clock_hhmm: Local::now().format("%H:%M").to_string(),
             now: Instant::now(),
             caches: CardCaches::default(),
+            audio_bands: [0.0; 13],
+            dance_frame: 0,
         }
     }
 }
@@ -59,6 +66,7 @@ pub enum Message {
     Tick(Instant),
     Control(ControlCommand),
     CyclePlayer,
+    Audio(AudioEvent),
 }
 
 pub fn namespace() -> String {
@@ -85,6 +93,17 @@ pub fn subscription(state: &WayplayApp) -> Subscription<Message> {
     };
     let ticker = iced::time::every(tick_period).map(Message::Tick);
 
+    // Audio subscription: only active when playing
+    let audio = if state
+        .snapshot
+        .as_ref()
+        .is_some_and(|s| s.status == PlaybackStatus::Playing)
+    {
+        Subscription::run(audio_subscription).map(Message::Audio)
+    } else {
+        Subscription::none()
+    };
+
     // One-shot subscription: restrict input to the bottom button bar (46px) and
     // leave the rest of the card click-through. When controls are disabled the
     // region stays empty so the whole surface remains transparent to input.
@@ -101,7 +120,7 @@ pub fn subscription(state: &WayplayApp) -> Subscription<Message> {
         })
     });
 
-    Subscription::batch([mpris, ticker, region])
+    Subscription::batch([mpris, ticker, audio, region])
 }
 
 pub fn update(state: &mut WayplayApp, message: Message) -> Task<Message> {
@@ -109,8 +128,28 @@ pub fn update(state: &mut WayplayApp, message: Message) -> Task<Message> {
         Message::Mpris(MprisEvent::Snapshot(new_snapshot)) => {
             state.now = Instant::now();
             let art_request = next_artwork_request(state, new_snapshot.as_ref());
+
+            // Check if playback status changed to/from Playing
+            let was_playing = state
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.status == PlaybackStatus::Playing);
+            let is_playing = new_snapshot
+                .as_ref()
+                .is_some_and(|s| s.status == PlaybackStatus::Playing);
+
             state.snapshot = new_snapshot;
             state.caches.invalidate_all();
+
+            if !is_playing {
+                // Stopped or paused: reset audio visualizer
+                state.audio_bands = [0.0; 13];
+                state.dance_frame = 0;
+                state.caches.invalidate_visualizer();
+            } else if !was_playing && is_playing {
+                // Started playing: invalidate visualizer to start fresh
+                state.caches.invalidate_visualizer();
+            }
 
             if let Some((track_id, art_url)) = art_request {
                 state.requested_art = Some((track_id.clone(), art_url.clone()));
@@ -194,6 +233,20 @@ pub fn update(state: &mut WayplayApp, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::Audio(AudioEvent::Frame(frame)) => {
+            state.audio_bands = frame.bands;
+            state.dance_frame = frame.frame_count;
+            // Invalidate only visualizer caches (dancers + equalizer), not dial
+            state.caches.invalidate_visualizer();
+            Task::none()
+        }
+        Message::Audio(AudioEvent::Stopped) => {
+            // Capture stopped (parec died or paused)
+            state.audio_bands = [0.0; 13];
+            state.dance_frame = 0;
+            state.caches.invalidate_visualizer();
+            Task::none()
+        }
         _ => Task::none(),
     }
 }
@@ -206,6 +259,8 @@ pub fn view(state: &WayplayApp) -> Element<'_, Message> {
         state.now,
         state.palette,
         &state.caches,
+        state.audio_bands,
+        state.dance_frame,
     )
 }
 

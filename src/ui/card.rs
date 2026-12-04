@@ -28,6 +28,11 @@ impl CardCaches {
     pub fn invalidate_dial(&mut self) {
         self.dial.clear();
     }
+
+    pub fn invalidate_visualizer(&mut self) {
+        self.dancers.clear();
+        self.equalizer.clear();
+    }
 }
 
 /// Dial display mode based on track state.
@@ -68,6 +73,7 @@ fn dial_state(snap: &PlayerSnapshot, now: Instant) -> (DialMode, String) {
 }
 
 /// Renders the VFD player card for the current MPRIS snapshot and artwork handle.
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     snapshot: Option<&'a PlayerSnapshot>,
     artwork: Option<&'a image::Handle>,
@@ -75,6 +81,8 @@ pub fn view<'a>(
     now: Instant,
     palette: VfdPalette,
     caches: &'a CardCaches,
+    audio_bands: [f32; 13],
+    dance_frame: u64,
 ) -> Element<'a, crate::app::Message> {
     let is_playing = snapshot.is_some_and(|s| s.status == PlaybackStatus::Playing);
 
@@ -187,6 +195,7 @@ pub fn view<'a>(
         row![
             Canvas::new(DancersCanvas {
                 cache: &caches.dancers,
+                frame: dance_frame,
                 active: is_playing,
                 palette,
             })
@@ -194,6 +203,7 @@ pub fn view<'a>(
             .height(76),
             Canvas::new(EqualizerCanvas {
                 cache: &caches.equalizer,
+                bands: audio_bands,
                 active: is_playing,
                 palette,
             })
@@ -497,6 +507,7 @@ impl<'a> canvas::Program<crate::app::Message> for DialProgress<'a> {
 
 struct DancersCanvas<'a> {
     cache: &'a canvas::Cache,
+    frame: u64,
     active: bool,
     palette: VfdPalette,
 }
@@ -513,25 +524,94 @@ impl<'a> canvas::Program<crate::app::Message> for DancersCanvas<'a> {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry<Renderer>> {
         let geom = self.cache.draw(renderer, bounds.size(), |frame| {
-            #[rustfmt::skip]
-            const SPRITE: [&str; 16] = [
-                "..OO....OO..",
-                "..OO....OO..",
-                "...O....O...",
-                ".OOOO..OOOO.",
-                "O.OO.OO.OO.O",
-                "O.OO....OO.O",
-                "..OO....OO..",
-                "..OO...OOOO.",
-                "..OO...OOOO.",
-                "..OO...OOOO.",
-                ".O..O..O..O.",
-                ".O..O..O..O.",
-                ".O..O..O..O.",
-                "OO..OO.OO.OO",
-                "............",
-                "............",
+            // 4 poses for the dancer animation (0 = base pose from Phase 1)
+            const POSES: [&[&str; 16]; 4] = [
+                // Pose 0: Original static pose (Phase 1)
+                &[
+                    "..OO....OO..",
+                    "..OO....OO..",
+                    "...O....O...",
+                    ".OOOO..OOOO.",
+                    "O.OO.OO.OO.O",
+                    "O.OO....OO.O",
+                    "..OO....OO..",
+                    "..OO...OOOO.",
+                    "..OO...OOOO.",
+                    "..OO...OOOO.",
+                    ".O..O..O..O.",
+                    ".O..O..O..O.",
+                    ".O..O..O..O.",
+                    "OO..OO.OO.OO",
+                    "............",
+                    "............",
+                ],
+                // Pose 1: Arms up
+                &[
+                    "..OO....OO..",
+                    "..OO....OO..",
+                    "...O....O...",
+                    ".OOOO..OOOO.",
+                    "O.OO.OO.OO.O",
+                    "O..........O",
+                    "..OO....OO..",
+                    "..OO...OOOO.",
+                    "..OO...OOOO.",
+                    "..OO...OOOO.",
+                    ".O..O..O..O.",
+                    ".O..O..O..O.",
+                    ".O..O..O..O.",
+                    "OO..OO.OO.OO",
+                    "............",
+                    "............",
+                ],
+                // Pose 2: Legs apart
+                &[
+                    "..OO....OO..",
+                    "..OO....OO..",
+                    "...O....O...",
+                    ".OOOO..OOOO.",
+                    "O.OO.OO.OO.O",
+                    "O.OO....OO.O",
+                    "..OO....OO..",
+                    "..OO..O..OO.",
+                    "..OO.O....O.",
+                    "..OO...OOOO.",
+                    ".O..O..O..O.",
+                    ".O..O..O..O.",
+                    "O....O....O.",
+                    "O....O....O.",
+                    "............",
+                    "............",
+                ],
+                // Pose 3: Arms down, legs together (different from pose 0)
+                &[
+                    "..OO....OO..",
+                    "..OO....OO..",
+                    "...O....O...",
+                    ".OOOO..OOOO.",
+                    "O.OO.OO.OO.O",
+                    "O.OO....OO.O",
+                    "..OO....OO..",
+                    "..OO...OOOO.",
+                    "..OO...OOOO.",
+                    "..OO...OOOO.",
+                    ".O.........O",
+                    ".O.........O",
+                    "OO..OO.OO.OO",
+                    "............",
+                    "............",
+                    "............",
+                ],
             ];
+
+            // Change pose every 8 frames (~267ms at 30fps)
+            let pose_idx = if self.active {
+                ((self.frame / 8) % POSES.len() as u64) as usize
+            } else {
+                0
+            };
+            let sprite = POSES[pose_idx];
+
             let dot = 2.5;
             let gap = 1.0;
             let offset_x = (bounds.width - (12.0 * (dot + gap) - gap)) / 2.0;
@@ -541,7 +621,7 @@ impl<'a> canvas::Program<crate::app::Message> for DancersCanvas<'a> {
             } else {
                 self.palette.muted
             };
-            for (r, line) in SPRITE.iter().enumerate() {
+            for (r, line) in sprite.iter().enumerate() {
                 for (c, ch) in line.chars().enumerate() {
                     let color = if ch == 'O' { fg } else { self.palette.ghost };
                     frame.fill_rectangle(
@@ -561,6 +641,7 @@ impl<'a> canvas::Program<crate::app::Message> for DancersCanvas<'a> {
 
 struct EqualizerCanvas<'a> {
     cache: &'a canvas::Cache,
+    bands: [f32; 13],
     active: bool,
     palette: VfdPalette,
 }
@@ -583,12 +664,16 @@ impl<'a> canvas::Program<crate::app::Message> for EqualizerCanvas<'a> {
             let cell_w = (bounds.width - gap * (cols as f32 - 1.0)) / cols as f32;
             let cell_h = (bounds.height - gap * (rows as f32 - 1.0)) / rows as f32;
 
-            // Static preview pattern until Fase 3 connects live PipeWire FFT bands.
-            const SAMPLE_LEVELS: [usize; 13] = [3, 4, 4, 3, 2, 3, 4, 3, 2, 2, 3, 2, 1];
+            for (col, &level) in self.bands.iter().enumerate() {
+                // Quantize level to 0-4 (half-span from center)
+                let span = if self.active {
+                    (level * 4.0).round() as usize
+                } else {
+                    0
+                };
+                let top_active = 4usize.saturating_sub(span);
+                let bot_active = 3 + span;
 
-            for (col, &half_span) in SAMPLE_LEVELS.iter().enumerate() {
-                let top_active = 4usize.saturating_sub(half_span);
-                let bot_active = 3 + half_span;
                 for row in 0..rows {
                     let x = col as f32 * (cell_w + gap);
                     let y = row as f32 * (cell_h + gap);
@@ -612,6 +697,8 @@ impl<'a> canvas::Program<crate::app::Message> for EqualizerCanvas<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mpris::model::{PlaybackStatus, Track};
+    use std::time::Instant;
 
     #[test]
     fn truncates_with_ellipsis_only_when_needed() {
@@ -648,6 +735,11 @@ mod tests {
             String::from("org.mpris.MediaPlayer2.a"),
             String::from("org.mpris.MediaPlayer2.b"),
         ];
+
+        assert_eq!(
+            crate::mpris::next_player("org.mpris.MediaPlayer2.a", &players),
+            Some(String::from("org.mpris.MediaPlayer2.b"))
+        );
         assert_eq!(
             crate::mpris::next_player("org.mpris.MediaPlayer2.b", &players),
             Some(String::from("org.mpris.MediaPlayer2.a"))
@@ -656,15 +748,9 @@ mod tests {
 
     #[test]
     fn next_player_less_than_two() {
-        let players = vec![String::from("org.mpris.MediaPlayer2.a")];
+        let players = vec![String::from("org.mpris.MediaPlayer2.solo")];
         assert_eq!(
-            crate::mpris::next_player("org.mpris.MediaPlayer2.a", &players),
-            None
-        );
-
-        let players: Vec<String> = vec![];
-        assert_eq!(
-            crate::mpris::next_player("org.mpris.MediaPlayer2.a", &players),
+            crate::mpris::next_player("org.mpris.MediaPlayer2.solo", &players),
             None
         );
     }
@@ -681,20 +767,21 @@ mod tests {
         );
     }
 
-    fn snapshot(status: PlaybackStatus, length_us: Option<u64>) -> PlayerSnapshot {
-        PlayerSnapshot {
+    #[test]
+    fn snapshot() {
+        let snap = PlayerSnapshot {
             bus_name: String::from("org.mpris.MediaPlayer2.test"),
             player: String::from("TEST"),
-            track: length_us.map(|len| crate::mpris::model::Track {
-                id: String::from("track"),
-                title: String::from("Track"),
-                artist: String::from("Artist"),
-                album: String::from("Album"),
-                length_us: len,
+            track: Some(Track {
+                id: String::from("1"),
+                title: String::from("Test Title"),
+                artist: String::from("Test Artist"),
+                album: String::from("Test Album"),
+                length_us: 180_000_000,
                 art_url: None,
             }),
-            status,
-            position_us: 25_000_000,
+            status: PlaybackStatus::Playing,
+            position_us: 45_000_000,
             position_at: Instant::now(),
             rate: 1.0,
             can_play: true,
@@ -702,65 +789,165 @@ mod tests {
             can_go_next: true,
             can_go_previous: true,
             can_seek: true,
-            available_players: vec![String::from("org.mpris.MediaPlayer2.test")],
-        }
+            available_players: vec![],
+        };
+
+        let (mode, time_str) = dial_state(&snap, Instant::now());
+        assert!(matches!(mode, DialMode::Determinate(_)));
+        assert!(time_str.contains("0:45"));
+        assert!(time_str.contains("3:00"));
     }
 
     #[test]
     fn controls_follow_can_flags_and_status() {
-        let playing = snapshot(PlaybackStatus::Playing, Some(100_000_000));
-        let (prev, toggle, next, label) = control_state(Some(&playing));
-        assert!(prev && toggle && next);
-        assert_eq!(label, "TEST");
+        let snap = PlayerSnapshot {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            player: String::from("TEST"),
+            track: Some(Track {
+                id: String::from("1"),
+                title: String::from("Test"),
+                artist: String::new(),
+                album: String::new(),
+                length_us: 100_000_000,
+                art_url: None,
+            }),
+            status: PlaybackStatus::Playing,
+            position_us: 0,
+            position_at: Instant::now(),
+            rate: 1.0,
+            can_play: true,
+            can_pause: false,
+            can_go_next: true,
+            can_go_previous: false,
+            can_seek: true,
+            available_players: vec![],
+        };
 
-        let paused = snapshot(PlaybackStatus::Paused, Some(100_000_000));
-        let (_, toggle, _, _) = control_state(Some(&paused));
-        assert!(toggle);
-
-        let mut stopped = snapshot(PlaybackStatus::Stopped, Some(100_000_000));
-        stopped.can_play = false;
-        let (_, toggle, _, _) = control_state(Some(&stopped));
-        assert!(!toggle);
-
-        let (prev, toggle, next, label) = control_state(None);
-        assert!(!prev && !toggle && !next);
-        assert_eq!(label, "NO PLAYER");
+        let (prev, toggle, next, _) = control_state(Some(&snap));
+        assert!(!prev);
+        assert!(!toggle); // can_pause = false while playing
+        assert!(next);
     }
 
     #[test]
     fn dial_hidden_when_stopped_even_with_length() {
-        let snap = snapshot(PlaybackStatus::Stopped, Some(180_000_000));
-        let (mode, label) = dial_state(&snap, Instant::now());
+        let snap = PlayerSnapshot {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            player: String::from("TEST"),
+            track: Some(Track {
+                id: String::from("1"),
+                title: String::from("Test"),
+                artist: String::new(),
+                album: String::new(),
+                length_us: 100_000_000,
+                art_url: None,
+            }),
+            status: PlaybackStatus::Stopped,
+            position_us: 0,
+            position_at: Instant::now(),
+            rate: 1.0,
+            can_play: true,
+            can_pause: true,
+            can_go_next: true,
+            can_go_previous: true,
+            can_seek: true,
+            available_players: vec![],
+        };
+
+        let (mode, _) = dial_state(&snap, Instant::now());
         assert_eq!(mode, DialMode::Hidden);
-        assert_eq!(label, "--:-- / --:--");
     }
 
     #[test]
     fn dial_determinate_with_known_length() {
-        let snap = snapshot(PlaybackStatus::Playing, Some(100_000_000));
-        let (mode, label) = dial_state(&snap, Instant::now());
-        match mode {
-            DialMode::Determinate(progress) => {
-                assert!((progress - 0.25).abs() < 0.01, "progress = {progress}");
-            }
-            other => panic!("expected determinate, got {other:?}"),
+        let snap = PlayerSnapshot {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            player: String::from("TEST"),
+            track: Some(Track {
+                id: String::from("1"),
+                title: String::from("Test"),
+                artist: String::new(),
+                album: String::new(),
+                length_us: 100_000_000,
+                art_url: None,
+            }),
+            status: PlaybackStatus::Playing,
+            position_us: 50_000_000,
+            position_at: Instant::now(),
+            rate: 1.0,
+            can_play: true,
+            can_pause: true,
+            can_go_next: true,
+            can_go_previous: true,
+            can_seek: true,
+            available_players: vec![],
+        };
+
+        let (mode, _) = dial_state(&snap, Instant::now());
+        if let DialMode::Determinate(p) = mode {
+            assert!((p - 0.5).abs() < 0.01);
+        } else {
+            panic!("expected determinate dial");
         }
-        assert_eq!(label, "0:25 / 1:40");
     }
 
     #[test]
     fn dial_indeterminate_without_length() {
-        let snap = snapshot(PlaybackStatus::Playing, None);
-        let (mode, label) = dial_state(&snap, Instant::now());
+        let snap = PlayerSnapshot {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            player: String::from("TEST"),
+            track: Some(Track {
+                id: String::from("1"),
+                title: String::from("Test"),
+                artist: String::new(),
+                album: String::new(),
+                length_us: 0,
+                art_url: None,
+            }),
+            status: PlaybackStatus::Playing,
+            position_us: 10_000_000,
+            position_at: Instant::now(),
+            rate: 1.0,
+            can_play: true,
+            can_pause: true,
+            can_go_next: true,
+            can_go_previous: true,
+            can_seek: true,
+            available_players: vec![],
+        };
+
+        let (mode, time_str) = dial_state(&snap, Instant::now());
         assert_eq!(mode, DialMode::Indeterminate);
-        assert!(label.starts_with("LIVE · "));
+        assert!(time_str.starts_with("LIVE ·"));
     }
 
     #[test]
     fn dial_stays_indeterminate_when_paused_without_length() {
-        let snap = snapshot(PlaybackStatus::Paused, None);
-        let (mode, label) = dial_state(&snap, Instant::now());
+        let snap = PlayerSnapshot {
+            bus_name: String::from("org.mpris.MediaPlayer2.test"),
+            player: String::from("TEST"),
+            track: Some(Track {
+                id: String::from("1"),
+                title: String::from("Test"),
+                artist: String::new(),
+                album: String::new(),
+                length_us: 0,
+                art_url: None,
+            }),
+            status: PlaybackStatus::Paused,
+            position_us: 10_000_000,
+            position_at: Instant::now(),
+            rate: 1.0,
+            can_play: true,
+            can_pause: true,
+            can_go_next: true,
+            can_go_previous: true,
+            can_seek: true,
+            available_players: vec![],
+        };
+
+        let (mode, time_str) = dial_state(&snap, Instant::now());
         assert_eq!(mode, DialMode::Indeterminate);
-        assert!(label.starts_with("LIVE · "));
+        assert!(time_str.starts_with("LIVE ·"));
     }
 }

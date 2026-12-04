@@ -1,5 +1,6 @@
 mod app;
 mod artwork;
+mod audio;
 mod error;
 mod mpris;
 mod ui;
