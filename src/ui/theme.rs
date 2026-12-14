@@ -6,7 +6,7 @@ pub const ART_SIZE: u32 = 72;
 pub const ART_RADIUS: u32 = 4;
 
 /// Color palette for the VFD display.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VfdPalette {
     pub background: Color,
     pub ghost: Color,

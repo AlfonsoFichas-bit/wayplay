@@ -104,7 +104,7 @@ La captura es del sistema completo, no aislada por reproductor. Si en el futuro 
 - FFT de 2048 puntos a 30 fps: ~30 transformadas/s; `rustfft` lo maneja sin problema.
 - Repintar una matriz VFD de `13×8` bloques en una superficie de `640×172` con `tiny-skia` es barato.
 - Si se detecta consumo alto: bajar `visualizer_fps` a 20 o desactivar los bailarines (`show_dancers = false`).
-- En batería se propone apagar el visualizador (`visualizer_on_battery = false`, planificado).
+- En batería se puede apagar el visualizador automáticamente con `visualizer_on_battery = false` (detectado vía `/sys/class/power_supply/`).
 
 ## Pruebas
 

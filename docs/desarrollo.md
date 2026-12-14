@@ -22,7 +22,8 @@
 - **Comportamiento:** `hide_on_pause`, `show_clock_when_idle`, `poll_position_ms`, `player`, `controls`, `show_visualizer`, `show_dancers` y los parámetros del visualizador (`bars`, `rows`, `fps`, `min_hz`, `max_hz`) se leen de la configuración. `art_cache_dir`, `art_cache_max_mb` y `art_style` alimentan la caché de portadas.
 - **Empaquetado:** `systemd/wayplay.service` y `config/config.toml` viven en el repo; `docs/instalacion.md` explica cómo instalarlos.
 - **Validación de salida:** al arrancar se comprueba `output` contra `swaymsg -t get_outputs -r` y se avisa si no existe (sin abortar).
-- **Pendiente menor:** recarga en caliente con `notify`; reiniciar el servicio aplica los cambios. En `output = "all"`, la región de entrada solo cubre la primera pantalla.
+- **Recarga en caliente y energía:** `config.toml` y `~/.config/waybar/colors.css` se recargan automáticamente sin reiniciar el servicio (salvo cambios de geometría/salida/fuente); `visualizer_on_battery = false` pausa `parec` automáticamente al descargar batería.
+- **Controles y UI:** se incluyen botones de salto rápido (`-10s` / `+10s`) conectados a MPRIS `Seek` y `can_seek`, peak-hold real en el ecualizador, reloj VFD dot-matrix en reposo y adaptación dinámica de longitudes y alturas en tarjetas compactas. En `output = "all"`, la región de entrada sigue cubriendo solo la primera pantalla.
 
 ## Comandos de desarrollo
 

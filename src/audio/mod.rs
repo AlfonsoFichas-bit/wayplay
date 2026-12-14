@@ -10,15 +10,13 @@ pub mod capture;
 pub mod spectrum;
 
 pub use capture::{AudioEvent, CaptureConfig, audio_subscription};
-#[allow(unused_imports)] // Re-exported for public API and tests
-pub use spectrum::{
-    ATTACK, DECAY, DEFAULT_BANDS, DEFAULT_ROWS, F_MAX, F_MIN, FFT_SIZE, HOP, SAMPLE_RATE,
-    SpectrumConfig,
-};
+pub use spectrum::SpectrumConfig;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::spectrum::{
+        ATTACK, DECAY, DEFAULT_BANDS, DEFAULT_ROWS, F_MAX, F_MIN, FFT_SIZE, HOP, SAMPLE_RATE,
+    };
 
     #[test]
     fn constants_exported() {

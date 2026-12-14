@@ -74,7 +74,6 @@ pub struct PlayerSnapshot {
     pub can_pause: bool,
     pub can_go_next: bool,
     pub can_go_previous: bool,
-    #[allow(dead_code)] // Used by Fase 2 seek controls.
     pub can_seek: bool,
     pub available_players: Vec<String>,
 }

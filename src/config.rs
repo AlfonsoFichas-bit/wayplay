@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
+use futures_util::{SinkExt, Stream};
 use iced::Color;
 use iced_layershell::reexport::Layer;
 use serde::Deserialize;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::artwork::{ArtStyle, default_cache_dir};
 use crate::ui::theme::{ART_RADIUS, ART_SIZE, CARD_HEIGHT, CARD_WIDTH, VfdPalette};
@@ -55,6 +57,7 @@ pub struct Config {
     pub visualizer_fps: u32,
     pub visualizer_min_hz: f32,
     pub visualizer_max_hz: f32,
+    pub visualizer_on_battery: bool,
     pub hide_on_pause: bool,
     pub show_clock_when_idle: bool,
     pub poll_position_ms: u64,
@@ -95,6 +98,7 @@ impl Default for Config {
             visualizer_fps: 30,
             visualizer_min_hz: 40.0,
             visualizer_max_hz: 16_000.0,
+            visualizer_on_battery: true,
             hide_on_pause: false,
             show_clock_when_idle: true,
             poll_position_ms: 1000,
@@ -147,7 +151,10 @@ pub fn parse_waybar_colors(contents: &str) -> HashMap<String, Color> {
         let Some(rest) = line.strip_prefix("@define-color") else {
             continue;
         };
-        let rest = rest.trim().trim_end_matches(';');
+        let rest = rest
+            .split_once(';')
+            .map_or(rest, |(before, _)| before)
+            .trim();
         let mut parts = rest.splitn(2, char::is_whitespace);
         let Some(name) = parts.next() else {
             continue;
@@ -254,6 +261,69 @@ pub fn load_config_from_path(path: &Path) -> Config {
     }
 }
 
+/// Snapshot of a file's existence, size, and modification timestamp for polling watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+/// Watches `config.toml` and `~/.config/waybar/colors.css` for changes (including atomic
+/// renames) and emits newly resolved `(Config, VfdPalette)` pairs.
+pub fn config_watch_subscription() -> impl Stream<Item = (Config, VfdPalette)> + Send + 'static {
+    iced::stream::channel(4, async move |mut output| {
+        let config_path = default_config_path();
+        let waybar_path = default_waybar_colors_path();
+
+        let mut last_config_stamp = file_stamp(&config_path);
+        let mut last_waybar_stamp = file_stamp(&waybar_path);
+
+        let mut ticker = tokio::time::interval(Duration::from_secs(2));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate initial tick.
+        ticker.tick().await;
+
+        loop {
+            ticker.tick().await;
+            let cfg_stamp = file_stamp(&config_path);
+            let wb_stamp = file_stamp(&waybar_path);
+
+            let config_changed = cfg_stamp != last_config_stamp;
+            let waybar_changed = wb_stamp != last_waybar_stamp;
+            if !config_changed && !waybar_changed {
+                continue;
+            }
+
+            last_config_stamp = cfg_stamp;
+            last_waybar_stamp = wb_stamp;
+
+            let cfg = load_config_from_path(&config_path);
+            if !config_changed && (cfg.theme != ThemeMode::Waybar || cfg.has_custom_colors) {
+                continue;
+            }
+
+            let palette = cfg.resolve_palette();
+            info!(
+                config_changed,
+                waybar_changed,
+                theme = ?cfg.theme,
+                "reloaded configuration"
+            );
+            if output.send((cfg, palette)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawConfig {
@@ -285,6 +355,7 @@ struct RawConfig {
     visualizer_fps: Option<toml::Value>,
     visualizer_min_hz: Option<toml::Value>,
     visualizer_max_hz: Option<toml::Value>,
+    visualizer_on_battery: Option<toml::Value>,
     hide_on_pause: Option<toml::Value>,
     show_clock_when_idle: Option<toml::Value>,
     poll_position_ms: Option<toml::Value>,
@@ -330,6 +401,7 @@ pub fn parse_config_str(contents: &str) -> Config {
         "visualizer_fps",
         "visualizer_min_hz",
         "visualizer_max_hz",
+        "visualizer_on_battery",
         "hide_on_pause",
         "show_clock_when_idle",
         "poll_position_ms",
@@ -533,6 +605,9 @@ pub fn parse_config_str(contents: &str) -> Config {
         );
     }
 
+    if let Some(b) = take_bool(raw.visualizer_on_battery, "visualizer_on_battery") {
+        cfg.visualizer_on_battery = b;
+    }
     if let Some(b) = take_bool(raw.hide_on_pause, "hide_on_pause") {
         cfg.hide_on_pause = b;
     }
@@ -700,6 +775,7 @@ mod tests {
         assert_eq!(cfg.visualizer_bars, default.visualizer_bars);
         assert_eq!(cfg.visualizer_rows, default.visualizer_rows);
         assert_eq!(cfg.visualizer_fps, default.visualizer_fps);
+        assert_eq!(cfg.visualizer_on_battery, default.visualizer_on_battery);
         assert_eq!(cfg.hide_on_pause, default.hide_on_pause);
         assert_eq!(cfg.show_clock_when_idle, default.show_clock_when_idle);
         assert_eq!(cfg.poll_position_ms, default.poll_position_ms);
@@ -725,6 +801,7 @@ mod tests {
             theme = \"waybar\"\n\
             art_style = \"color\"\n\
             controls = \"not_a_bool\"\n\
+            visualizer_on_battery = false\n\
             player = \"vivaldi.instance2\"\n";
         let cfg = parse_config_str(partial);
         assert_eq!(cfg.output, "HDMI-A-1");
@@ -735,6 +812,7 @@ mod tests {
         assert_eq!(cfg.theme, ThemeMode::Waybar);
         assert_eq!(cfg.art_style, ArtStyle::Color);
         assert!(cfg.controls);
+        assert!(!cfg.visualizer_on_battery);
         assert_eq!(cfg.player.as_deref(), Some("vivaldi.instance2"));
     }
 
@@ -777,5 +855,17 @@ mod tests {
     fn waybar_palette_requires_background_and_text() {
         assert!(parse_waybar_palette("@define-color accent_color #ff00aa;").is_none());
         assert!(parse_waybar_palette("").is_none());
+    }
+
+    #[test]
+    fn parses_waybar_colors_with_inline_comments() {
+        let css = "\
+            @define-color theme_bg_color #141a1b; /* background */\n\
+            @define-color theme_text_color #eeeeee; /* foreground */\n\
+            @define-color accent_color #fc40b0; /* accent */\n";
+        let palette = parse_waybar_palette(css).expect("palette with inline comments");
+        assert_eq!(palette.background, Color::from_rgb8(0x14, 0x1a, 0x1b));
+        assert_eq!(palette.cyan, Color::from_rgb8(0xee, 0xee, 0xee));
+        assert_eq!(palette.magenta, Color::from_rgb8(0xfc, 0x40, 0xb0));
     }
 }

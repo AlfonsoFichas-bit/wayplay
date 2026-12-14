@@ -136,6 +136,8 @@ pub enum ControlCommand {
     Previous,
     PlayPause,
     Next,
+    /// Relative seek offset in microseconds (negative seeks backward).
+    Seek(i64),
 }
 
 /// Sends a control command to the specified MPRIS player.
@@ -161,5 +163,9 @@ pub async fn send_command(bus_name: String, cmd: ControlCommand) -> Result<(), S
             .await
             .map_err(|e| format!("PlayPause failed: {e}")),
         ControlCommand::Next => proxy.next().await.map_err(|e| format!("Next failed: {e}")),
+        ControlCommand::Seek(offset_us) => proxy
+            .seek(offset_us)
+            .await
+            .map_err(|e| format!("Seek({offset_us}) failed: {e}")),
     }
 }

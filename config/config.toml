@@ -58,6 +58,7 @@ visualizer_rows = 8
 visualizer_fps = 30
 visualizer_min_hz = 40
 visualizer_max_hz = 16000
+visualizer_on_battery = true
 
 # Comportamiento.
 hide_on_pause = false

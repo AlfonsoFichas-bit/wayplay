@@ -32,6 +32,12 @@ pub const ATTACK: f32 = 0.50;
 /// Decay coefficient for smoothing (0.0 to 1.0).
 pub const DECAY: f32 = 0.12;
 
+/// Number of FFT frames a peak cap holds before falling.
+pub const PEAK_HOLD_FRAMES: u8 = 8;
+
+/// Amount a peak cap drops per frame once its hold timer expires.
+pub const PEAK_FALL_RATE: f32 = 0.04;
+
 /// Fixed dBFS range for normalization: -70 dB to -10 dB.
 const DB_MIN: f32 = -70.0;
 const DB_MAX: f32 = -10.0;
@@ -96,8 +102,8 @@ pub fn band_bin_ranges(bands: usize, min_hz: f32, max_hz: f32) -> Vec<(usize, us
         let f_high = edges[i + 1];
         let bin_low = (f_low / bin_width).floor() as usize;
         let bin_high = (f_high / bin_width).ceil() as usize;
-        // Ensure at least one bin per band and clamp to Nyquist
-        let bin_low = bin_low.min(FFT_SIZE / 2);
+        // Ensure at least one bin per band and clamp strictly below Nyquist
+        let bin_low = bin_low.min(FFT_SIZE / 2 - 1);
         let bin_high = (bin_high.max(bin_low + 1)).min(FFT_SIZE / 2);
         ranges.push((bin_low, bin_high));
     }
@@ -132,6 +138,8 @@ pub struct SpectrumAnalyzer {
     total_samples: usize,
     hop_accum: usize,
     smoothed_bands: Vec<f32>,
+    peak_levels: Vec<f32>,
+    peak_hold_counters: Vec<u8>,
     first_frame: bool,
 }
 
@@ -152,6 +160,8 @@ impl SpectrumAnalyzer {
             total_samples: 0,
             hop_accum: 0,
             smoothed_bands: vec![0.0f32; bands],
+            peak_levels: vec![0.0f32; bands],
+            peak_hold_counters: vec![0; bands],
             first_frame: true,
         }
     }
@@ -221,13 +231,30 @@ impl SpectrumAnalyzer {
 
         if self.first_frame {
             self.smoothed_bands.copy_from_slice(&bands);
+            self.peak_levels.copy_from_slice(&bands);
+            self.peak_hold_counters.fill(PEAK_HOLD_FRAMES);
             self.first_frame = false;
         } else {
-            for (current, &target) in self.smoothed_bands.iter_mut().zip(&bands) {
+            for ((current, &target), (peak, hold)) in
+                self.smoothed_bands.iter_mut().zip(&bands).zip(
+                    self.peak_levels
+                        .iter_mut()
+                        .zip(&mut self.peak_hold_counters),
+                )
+            {
                 if target > *current {
                     *current += ATTACK * (target - *current);
                 } else {
                     *current -= DECAY * (*current - target);
+                }
+
+                if *current >= *peak {
+                    *peak = *current;
+                    *hold = PEAK_HOLD_FRAMES;
+                } else if *hold > 0 {
+                    *hold -= 1;
+                } else {
+                    *peak = (*peak - PEAK_FALL_RATE).max(*current).max(0.0);
                 }
             }
         }
@@ -235,9 +262,16 @@ impl SpectrumAnalyzer {
         Some(self.smoothed_bands.clone())
     }
 
+    /// Returns the current peak-hold levels (0.0..=1.0) for each band.
+    pub fn peaks(&self) -> &[f32] {
+        &self.peak_levels
+    }
+
     /// Resets the analyzer state (e.g., on pause/stop).
     pub fn reset(&mut self) {
         self.smoothed_bands.fill(0.0);
+        self.peak_levels.fill(0.0);
+        self.peak_hold_counters.fill(0);
         self.first_frame = true;
         self.ring_write_pos = 0;
         self.total_samples = 0;
@@ -406,5 +440,46 @@ mod tests {
         assert_eq!(bands.len(), 20);
         assert_eq!(quantize_span(1.0, 10), 5);
         assert_eq!(active_rows(5, 10), (0, 9));
+    }
+
+    #[test]
+    fn band_bin_ranges_stay_non_empty_at_nyquist() {
+        let ranges = band_bin_ranges(32, 20_000.0, 24_000.0);
+        for (low, high) in ranges {
+            assert!(high > low, "band range must remain non-empty near Nyquist");
+            assert!(high <= FFT_SIZE / 2);
+        }
+    }
+
+    #[test]
+    fn peak_hold_suspends_then_falls_after_hold_window() {
+        let mut analyzer = SpectrumAnalyzer::new(SpectrumConfig::default());
+        let mut tone = vec![0.0f32; FFT_SIZE];
+        for (i, s) in tone.iter_mut().enumerate() {
+            *s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / SAMPLE_RATE as f32).sin();
+        }
+
+        analyzer.push_samples(&tone);
+        let initial = analyzer.next_frame().expect("initial frame");
+        let peak_band = 7;
+        let initial_peak = analyzer.peaks()[peak_band];
+        assert!((initial_peak - initial[peak_band]).abs() < 1e-5);
+        assert!(initial_peak > 0.8);
+
+        let silence = vec![0.0f32; FFT_SIZE];
+        // During the hold window, peak stays pinned while the bar decays.
+        for _ in 0..PEAK_HOLD_FRAMES {
+            analyzer.push_samples(&silence);
+            let _ = analyzer.next_frame();
+            assert!((analyzer.peaks()[peak_band] - initial_peak).abs() < 1e-5);
+        }
+
+        // On the next frame after hold expires, peak begins falling.
+        analyzer.push_samples(&silence);
+        let _ = analyzer.next_frame();
+        assert!(analyzer.peaks()[peak_band] < initial_peak);
+
+        analyzer.reset();
+        assert_eq!(analyzer.peaks()[peak_band], 0.0);
     }
 }

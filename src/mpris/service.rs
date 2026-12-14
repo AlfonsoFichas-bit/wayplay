@@ -127,9 +127,14 @@ async fn run_mpris_loop(
     }
 
     let mut last_active: Option<String> = None;
-    let mut pinned: Option<String> = config.preferred_player.clone();
-    let mut current_snapshot =
-        refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
+    let mut user_pinned: Option<String> = None;
+    let mut current_snapshot = refresh_active(
+        &conn,
+        &players,
+        effective_preferred(user_pinned.as_deref(), config.preferred_player.as_deref()),
+        &mut last_active,
+    )
+    .await;
     info!(
         players = players.len(),
         active = ?current_snapshot.as_ref().map(|s| &s.bus_name),
@@ -164,12 +169,22 @@ async fn run_mpris_loop(
                         } else {
                             debug!(%name, "MPRIS player disappeared");
                             players.remove(&name);
-                            // If the pinned player disappeared, clear the pin
-                            if pinned.as_ref() == Some(&name) {
-                                pinned = None;
+                            // Clear ephemeral runtime pin if that player vanished,
+                            // while preserving `config.preferred_player` for when it returns.
+                            if user_pinned.as_deref() == Some(name.as_str()) {
+                                user_pinned = None;
                             }
                         }
-                        current_snapshot = refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
+                        current_snapshot = refresh_active(
+                            &conn,
+                            &players,
+                            effective_preferred(
+                                user_pinned.as_deref(),
+                                config.preferred_player.as_deref(),
+                            ),
+                            &mut last_active,
+                        )
+                        .await;
                         let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
                     }
                 }
@@ -185,7 +200,16 @@ async fn run_mpris_loop(
                         *status = new_status;
                     }
                 }
-                current_snapshot = refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
+                current_snapshot = refresh_active(
+                    &conn,
+                    &players,
+                    effective_preferred(
+                        user_pinned.as_deref(),
+                        config.preferred_player.as_deref(),
+                    ),
+                    &mut last_active,
+                )
+                .await;
                 let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
             }
             maybe_seek = seek_changes.next() => {
@@ -229,14 +253,30 @@ async fn run_mpris_loop(
                         }
                     }
                     ServiceCommand::PinPlayer(name) => {
-                        pinned = Some(name);
-                        current_snapshot = refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
+                        user_pinned = Some(name);
+                        current_snapshot = refresh_active(
+                            &conn,
+                            &players,
+                            effective_preferred(
+                                user_pinned.as_deref(),
+                                config.preferred_player.as_deref(),
+                            ),
+                            &mut last_active,
+                        )
+                        .await;
                         let _ = output.send(MprisEvent::Snapshot(current_snapshot.clone())).await;
                     }
                 }
             }
         }
     }
+}
+
+fn effective_preferred<'a>(
+    user_pinned: Option<&'a str>,
+    configured: Option<&'a str>,
+) -> Option<&'a str> {
+    user_pinned.or(configured)
 }
 
 async fn refresh_active(
@@ -258,5 +298,20 @@ async fn refresh_active(
             debug!(player = %selected, error = %err, "failed to read MPRIS snapshot");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effective_preferred;
+
+    #[test]
+    fn user_pin_overrides_configured_player_and_falls_back_when_cleared() {
+        assert_eq!(
+            effective_preferred(Some("org.mpris.MediaPlayer2.mpv"), Some("vivaldi")),
+            Some("org.mpris.MediaPlayer2.mpv")
+        );
+        assert_eq!(effective_preferred(None, Some("vivaldi")), Some("vivaldi"));
+        assert_eq!(effective_preferred(None, None), None);
     }
 }

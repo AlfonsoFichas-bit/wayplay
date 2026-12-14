@@ -58,6 +58,7 @@ visualizer_rows = 8
 visualizer_fps = 30
 visualizer_min_hz = 40
 visualizer_max_hz = 16000
+visualizer_on_battery = true
 
 # Comportamiento.
 hide_on_pause = false
@@ -93,6 +94,7 @@ poll_position_ms = 1000
 | `visualizer_rows` | u32 | `8` | Filas discretas por columna. |
 | `visualizer_fps` | u32 | `30` | Frecuencia máxima de repintado del visualizador. |
 | `visualizer_min_hz`, `visualizer_max_hz` | u32 | `40`, `16000` | Rango de frecuencias. |
+| `visualizer_on_battery` | bool | `true` | Si es `false`, pausa la captura `parec` mientras la batería se descarga. |
 | `hide_on_pause` | bool | `false` | Oculta la tarjeta al pausar. |
 | `show_clock_when_idle` | bool | `true` | Muestra reloj VFD si no hay reproductor. |
 | `poll_position_ms` | u32 | `1000` | Sondeo de `Position` mientras suena. |
@@ -136,7 +138,11 @@ controls = true
 
 ### Visualizador apagado en batería
 
-Todavía no hay clave para esto; se propone `visualizer_on_battery = false` en una fase posterior. Mientras tanto, `show_visualizer = false`.
+```toml
+visualizer_on_battery = false
+```
+
+Cuando el equipo está descargando batería (sin cargador conectado), la captura de `parec` se detiene automáticamente y vuelve al enchufar la corriente.
 
 ### Forzar un reproductor
 
@@ -156,7 +162,7 @@ El parser de `src/config.rs` aplica estas reglas:
 - Comprueba tipos y rangos del resto de claves, ignorando las desconocidas con un aviso.
 - Limita `poll_position_ms` a `100..=60000`, `visualizer_bars` a `1..=64`, `visualizer_rows` a `2..=32` y `visualizer_fps` a `1..=120`.
 
-El runtime aplica la configuración al arrancar. La recarga en caliente con `notify` queda como mejora opcional; reiniciar el servicio es suficiente:
+El runtime recarga automáticamente los cambios de `config.toml` y `~/.config/waybar/colors.css` (tema, paleta, portada, controles, visualizador y comportamiento). Los cambios de geometría de superficie (`width`, `height`, `margin`, `layer`, `output`, `font`) siguen requiriendo reiniciar el servicio:
 
 ```bash
 systemctl --user restart wayplay

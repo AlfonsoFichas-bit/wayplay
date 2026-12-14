@@ -16,19 +16,23 @@ const BYTES_PER_READ: usize = SAMPLES_PER_READ * std::mem::size_of::<f32>();
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// Audio frame containing computed frequency bands.
+/// Audio frame containing computed frequency bands and peak-hold levels.
 #[derive(Debug, Clone)]
 pub struct AudioFrame {
     /// Band levels normalized to 0.0..=1.0.
     pub bands: Vec<f32>,
+    /// Peak-hold levels normalized to 0.0..=1.0.
+    pub peaks: Vec<f32>,
     /// Frame counter for dancer animation (advances at the configured FPS).
     pub frame_count: u64,
 }
 
 impl Default for AudioFrame {
     fn default() -> Self {
+        let count = SpectrumConfig::default().bands;
         Self {
-            bands: vec![0.0; SpectrumConfig::default().bands],
+            bands: vec![0.0; count],
+            peaks: vec![0.0; count],
             frame_count: 0,
         }
     }
@@ -256,6 +260,7 @@ fn capture_thread(mut state: CaptureState) {
                     state.frame_count = state.frame_count.wrapping_add(1);
                     let frame = AudioFrame {
                         bands,
+                        peaks: state.analyzer.peaks().to_vec(),
                         frame_count: state.frame_count,
                     };
 
@@ -413,9 +418,11 @@ mod tests {
     fn audio_frame_default() {
         let frame = AudioFrame::default();
         assert_eq!(frame.bands.len(), SpectrumConfig::default().bands);
+        assert_eq!(frame.peaks.len(), SpectrumConfig::default().bands);
         assert_eq!(frame.frame_count, 0);
-        for &band in &frame.bands {
+        for (&band, &peak) in frame.bands.iter().zip(&frame.peaks) {
             assert_eq!(band, 0.0);
+            assert_eq!(peak, 0.0);
         }
     }
 
