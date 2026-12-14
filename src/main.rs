@@ -16,6 +16,72 @@ use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+/// Command-line options accepted by the binary.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliArgs {
+    /// Optional Sway output override; `all` means every monitor.
+    output: Option<String>,
+    /// Write the bundled example config and exit.
+    init_config: bool,
+    /// Allow `--init-config` to replace an existing file.
+    force: bool,
+}
+
+/// What the binary should do after parsing arguments.
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Run(CliArgs),
+    Help,
+    Version,
+}
+
+/// Parses CLI arguments, keeping the historical positional `OUTPUT` behavior.
+fn parse_args<I, S>(args: I) -> Result<CliAction, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut cli = CliArgs::default();
+    for arg in args {
+        let arg = arg.into();
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "--init-config" => cli.init_config = true,
+            "--force" => cli.force = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => {
+                if cli.output.replace(other.to_string()).is_some() {
+                    return Err(String::from("more than one OUTPUT argument"));
+                }
+            }
+        }
+    }
+    Ok(CliAction::Run(cli))
+}
+
+fn print_help() {
+    println!(
+        "wayplay {}\n\
+         Music widget for the Sway wallpaper (MPRIS + audio visualizer).\n\
+         \n\
+         Usage: wayplay [OUTPUT] [OPTIONS]\n\
+         \n\
+         Arguments:\n\
+         \x20 OUTPUT  Sway output name (e.g. eDP-1, HDMI-A-1) or \"all\"\n\
+         \n\
+         Options:\n\
+         \x20     --init-config  Write the commented default config to\n\
+         \x20                    ~/.config/wayplay/config.toml and exit\n\
+         \x20     --force        Overwrite an existing config created by --init-config\n\
+         \x20 -h, --help         Print this help\n\
+         \x20 -V, --version      Print version",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn main() -> Result<(), iced_layershell::Error> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -23,11 +89,42 @@ fn main() -> Result<(), iced_layershell::Error> {
         )
         .init();
 
+    let cli = match parse_args(std::env::args().skip(1)) {
+        Ok(CliAction::Help) => {
+            print_help();
+            return Ok(());
+        }
+        Ok(CliAction::Version) => {
+            println!("wayplay {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Ok(CliAction::Run(cli)) => cli,
+        Err(err) => {
+            eprintln!("wayplay: {err}\n");
+            print_help();
+            std::process::exit(2);
+        }
+    };
+
+    if cli.init_config {
+        return match config::init_config(cli.force) {
+            Ok(path) => {
+                println!("wayplay: wrote default config to {}", path.display());
+                println!("Edit it and restart wayplay (or the systemd service).");
+                Ok(())
+            }
+            Err(err) => {
+                eprintln!("wayplay: could not write config: {err}");
+                std::process::exit(1);
+            }
+        };
+    }
+
     // No text input is used; skip spawning the background clipboard worker thread.
     iced_layershell::disable_clipboard();
 
     let mut config = config::load_config();
-    let cli_output = std::env::args().nth(1);
+    let cli_output = cli.output;
     if let Some(output) = cli_output.as_ref() {
         info!(%output, "output overridden from CLI");
         config.output = output.clone();
@@ -150,7 +247,7 @@ fn sway_outputs_contain(json: &str, target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::sway_outputs_contain;
+    use super::{CliAction, CliArgs, parse_args, sway_outputs_contain};
 
     #[test]
     fn matches_compact_and_pretty_sway_outputs_json() {
@@ -161,5 +258,31 @@ mod tests {
         assert!(!sway_outputs_contain(compact, "eDP-10"));
         assert!(sway_outputs_contain(pretty, "HDMI-A-1"));
         assert!(!sway_outputs_contain(pretty, "HDMI-A-2"));
+    }
+
+    #[test]
+    fn parses_run_help_and_init_flags() {
+        assert_eq!(
+            parse_args(["HDMI-A-1"]).expect("output"),
+            CliAction::Run(CliArgs {
+                output: Some(String::from("HDMI-A-1")),
+                ..CliArgs::default()
+            })
+        );
+        assert_eq!(
+            parse_args(["--init-config", "--force"]).expect("init"),
+            CliAction::Run(CliArgs {
+                init_config: true,
+                force: true,
+                ..CliArgs::default()
+            })
+        );
+        assert_eq!(parse_args(["-h"]).expect("help"), CliAction::Help);
+        assert_eq!(
+            parse_args(["--version"]).expect("version"),
+            CliAction::Version
+        );
+        assert!(parse_args(["--unknown"]).is_err());
+        assert!(parse_args(["eDP-1", "HDMI-A-1"]).is_err());
     }
 }

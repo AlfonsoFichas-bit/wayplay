@@ -2,7 +2,20 @@
 name = "wayplay"
 version = "0.1.0"
 edition = "2024"
-description = "Music widget for Manjaro Sway desktop with VFD aesthetic"
+rust-version = "1.89"
+description = "Music widget for the Sway wallpaper: MPRIS metadata, artwork, controls and an audio visualizer with VFD aesthetic"
+authors = ["AlfonsoFichas-bit"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AlfonsoFichas-bit/wayplay"
+readme = "docs/README.md"
+keywords = ["wayland", "sway", "widget", "mpris", "music"]
+categories = ["gui", "multimedia"]
+exclude = [
+    "docs/vid/**",
+    "docs/wayplay/**",
+    "docs/wayplay.zip",
+    ".agents/**",
+]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

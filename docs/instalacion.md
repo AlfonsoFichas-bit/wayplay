@@ -37,6 +37,19 @@ rustup default stable
 
 ## 3. Compilar e instalar
 
+### Desde crates.io (recomendado para usuarios)
+
+```bash
+cargo install wayplay
+# binario en ~/.cargo/bin/wayplay (asegúrate de que esté en PATH)
+```
+
+`cargo install` compila el crate con las mismas dependencias de compilación que
+la compilación local. No instala la configuración ni el servicio systemd; para
+eso usa `wayplay --init-config` (ver paso 4) y crea la unidad a mano.
+
+### Desde el repositorio
+
 ```bash
 cd ~/TGZ/source/wayplay
 cargo build --release
@@ -54,10 +67,17 @@ Si falla por no encontrar la sesión Wayland, ejecutarlo desde una terminal dent
 
 ## 4. Directorios de usuario
 
+Con el binario ya instalado (crates.io o repositorio):
+
 ```bash
-mkdir -p ~/.config/wayplay ~/.cache/wayplay/art
-cp config/config.toml ~/.config/wayplay/config.toml
+wayplay --init-config            # escribe ~/.config/wayplay/config.toml
+# o, si prefieres hacerlo a mano desde el repo:
+# mkdir -p ~/.config/wayplay ~/.cache/wayplay/art
+# cp config/config.toml ~/.config/wayplay/config.toml
 ```
+
+`--init-config` no sobrescribe una configuración existente; añade `--force`
+para reemplazarla. El archivo generado es la plantilla comentada del repo.
 
 - Configuración: `~/.config/wayplay/config.toml` (ver [configuracion.md](configuracion.md)). La plantilla comentada vive en `config/config.toml`.
 - Caché de portadas: `~/.cache/wayplay/art/`.
@@ -86,6 +106,9 @@ Environment=RUST_LOG=wayplay=info
 [Install]
 WantedBy=sway-session.target
 ```
+
+Si instalaste con `cargo install`, cambia `ExecStart` por
+`%h/.cargo/bin/wayplay` (el servicio no hereda el `PATH` de tu shell).
 
 Instalar y activar:
 
@@ -156,7 +179,8 @@ Abrir la imagen y confirmar:
 ```bash
 systemctl --user disable --now wayplay.service
 rm ~/.config/systemd/user/wayplay.service
-rm ~/.local/bin/wayplay
+cargo uninstall wayplay          # si se instaló desde crates.io
+rm ~/.local/bin/wayplay          # si se instaló desde el repositorio
 rm -rf ~/.config/wayplay ~/.cache/wayplay
 swaymsg reload
 ```

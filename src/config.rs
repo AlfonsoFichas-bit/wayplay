@@ -14,6 +14,9 @@ use crate::ui::theme::{ART_RADIUS, ART_SIZE, CARD_HEIGHT, CARD_WIDTH, VfdPalette
 
 const MIN_CARD_DIM: u32 = 64;
 
+/// Commented example configuration bundled into the binary for `--init-config`.
+pub const DEFAULT_CONFIG_TOML: &str = include_str!("../config/config.toml");
+
 /// Theme mode selected in `config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
@@ -123,6 +126,37 @@ pub fn default_config_path() -> PathBuf {
             .join("config.toml");
     }
     PathBuf::from("config.toml")
+}
+
+/// Writes [`DEFAULT_CONFIG_TOML`] to `path`, creating parent directories as needed.
+///
+/// Refuses to overwrite an existing file unless `force` is true, so running
+/// `wayplay --init-config` twice never destroys user tweaks by accident.
+pub fn write_default_config_to(path: &Path, force: bool) -> std::io::Result<()> {
+    if path.exists() && !force {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "{} already exists (pass --force to overwrite)",
+                path.display()
+            ),
+        ));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, DEFAULT_CONFIG_TOML)
+}
+
+/// Creates the default user config at [`default_config_path`].
+///
+/// Returns the path that was written so callers can print it.
+pub fn init_config(force: bool) -> std::io::Result<PathBuf> {
+    let path = default_config_path();
+    write_default_config_to(&path, force)?;
+    Ok(path)
 }
 
 /// Returns `~/.config/waybar/colors.css` respecting `XDG_CONFIG_HOME`.
@@ -867,5 +901,27 @@ mod tests {
         assert_eq!(palette.background, Color::from_rgb8(0x14, 0x1a, 0x1b));
         assert_eq!(palette.cyan, Color::from_rgb8(0xee, 0xee, 0xee));
         assert_eq!(palette.magenta, Color::from_rgb8(0xfc, 0x40, 0xb0));
+    }
+
+    #[test]
+    fn writes_default_config_and_refuses_overwrite_without_force() {
+        let dir = std::env::temp_dir().join(format!("wayplay-init-{}", std::process::id()));
+        let path = dir.join("nested").join("config.toml");
+        let _ = fs::remove_dir_all(&dir);
+
+        write_default_config_to(&path, false).expect("initial write");
+        let contents = fs::read_to_string(&path).expect("read config");
+        assert!(contents.contains("visualizer_on_battery"));
+        assert_eq!(
+            parse_config_str(&contents).width,
+            Config::default().width,
+            "bundled config must match defaults"
+        );
+
+        let err = write_default_config_to(&path, false).expect_err("must not overwrite");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        write_default_config_to(&path, true).expect("forced overwrite");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

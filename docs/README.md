@@ -25,6 +25,34 @@ No es una TUI: no usa `ratatui` ni vive dentro de una terminal. Es una ventana W
 
 ## Inicio rápido
 
+### Desde crates.io
+
+```bash
+# 1. Toolchain (si rustc/cargo no están instalados)
+rustup default stable
+
+# 2. Instalar el binario en ~/.cargo/bin/wayplay
+cargo install wayplay
+
+# 3. Crear una configuración comentada y editarla
+wayplay --init-config
+$EDITOR ~/.config/wayplay/config.toml
+
+# 4. Probarlo en primer plano dentro de Sway
+wayplay
+```
+
+El binario instalado no incluye el servicio systemd; si quieres arrancarlo con la
+sesión, crea `~/.config/systemd/user/wayplay.service` con
+`ExecStart=%h/.cargo/bin/wayplay` y actívalo:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now wayplay.service
+```
+
+### Desde el repositorio
+
 ```bash
 # 1. Toolchain (si rustc/cargo no están instalados)
 rustup default stable
