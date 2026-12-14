@@ -1,0 +1,68 @@
+# Configuración de Wayplay
+#
+# Copiar a ~/.config/wayplay/config.toml y ajustar. Todas las claves son
+# opcionales: si el archivo no existe o una clave no es válida, se usan los
+# valores por defecto y se registra un aviso en el log.
+#
+# Referencia completa: docs/configuracion.md
+
+# Salida donde se dibuja el widget.
+# "eDP-1" | "all" (una superficie por salida conectada)
+output = "eDP-1"
+
+# Tamaño de la tarjeta en píxeles lógicos.
+width = 640
+height = 172
+
+# Margen desde las esquinas ancladas [derecha, abajo].
+margin = [24, 24]
+
+# Capa layer-shell: "bottom" (fondo), "top" (HUD), "background" (expert).
+layer = "bottom"
+
+# Opacidad del fondo de la tarjeta (0.0 - 1.0).
+opacity = 0.90
+
+# Tema visual: "vfd" (por defecto), "waybar" (lee ~/.config/waybar/colors.css)
+# o "custom" (usa los colores de este archivo).
+theme = "vfd"
+
+# Paleta VFD por defecto (si theme = "vfd" o como respaldo).
+# background = "#000808"
+# ghost = "#081c1c"
+# text = "#70f4e4"
+# muted = "#2d7a72"
+# accent = "#fc40b0"
+
+# Tipografía y glifos.
+font = "JetBrainsMono Nerd Font Mono"
+font_size = 13
+title_size = 18
+
+# Portada mini.
+art_size = 72
+art_radius = 4
+art_style = "vfd"        # "vfd" (duotono/pixelado cian) | "color" (original)
+art_cache_dir = "~/.cache/wayplay/art"
+art_cache_max_mb = 50
+
+# Controles con puntero. En capa "bottom" solo reciben clics
+# cuando ninguna ventana tapa la tarjeta.
+controls = true
+
+# Visualizador VFD y bailarines.
+show_visualizer = true
+show_dancers = true
+visualizer_bars = 13
+visualizer_rows = 8
+visualizer_fps = 30
+visualizer_min_hz = 40
+visualizer_max_hz = 16000
+
+# Comportamiento.
+hide_on_pause = false
+show_clock_when_idle = true
+poll_position_ms = 1000
+
+# Reproductor preferido (opcional). Sin valor: el que esté Playing.
+# player = "vivaldi.instance2"

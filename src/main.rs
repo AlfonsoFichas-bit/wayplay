@@ -1,20 +1,19 @@
 mod app;
 mod artwork;
 mod audio;
+mod config;
 mod error;
 mod mpris;
 mod ui;
 
-use iced_layershell::application;
-use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
+use std::process::Command;
+
+use iced::Font;
+use iced_layershell::daemon;
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
-
-use crate::ui::theme::{CARD_HEIGHT, CARD_WIDTH, VFD_FONT};
-
-const MARGIN_RIGHT: i32 = 24;
-const MARGIN_BOTTOM: i32 = 24;
 
 fn main() -> Result<(), iced_layershell::Error> {
     tracing_subscriber::fmt()
@@ -26,13 +25,39 @@ fn main() -> Result<(), iced_layershell::Error> {
     // No text input is used; skip spawning the background clipboard worker thread.
     iced_layershell::disable_clipboard();
 
-    let output = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| String::from("eDP-1"));
-    info!(%output, width = CARD_WIDTH, height = CARD_HEIGHT, "starting wayplay");
+    let mut config = config::load_config();
+    if let Some(output) = std::env::args().nth(1) {
+        info!(%output, "output overridden from CLI");
+        config.output = output;
+    }
+    validate_output(&config.output);
 
-    application(
-        app::WayplayApp::default,
+    let start_mode = if config.output.eq_ignore_ascii_case("all") {
+        StartMode::AllScreens
+    } else {
+        StartMode::TargetScreen(config.output.clone())
+    };
+
+    info!(
+        output = %config.output,
+        width = config.width,
+        height = config.height,
+        layer = ?config.layer,
+        theme = ?config.theme,
+        "starting wayplay"
+    );
+
+    let font_name: &'static str = Box::leak(config.font.clone().into_boxed_str());
+    let font = Font::with_name(font_name);
+    let boot_config = config.clone();
+
+    daemon(
+        move || {
+            (
+                app::WayplayApp::new(boot_config.clone()),
+                iced::Task::none(),
+            )
+        },
         app::namespace,
         app::update,
         app::view,
@@ -40,18 +65,45 @@ fn main() -> Result<(), iced_layershell::Error> {
     .style(app::style)
     .subscription(app::subscription)
     .settings(Settings {
-        default_font: VFD_FONT,
+        default_font: font,
+        default_text_size: iced::Pixels(config.font_size as f32),
         layer_settings: LayerShellSettings {
-            layer: Layer::Bottom,
+            layer: config.layer,
             anchor: Anchor::Bottom | Anchor::Right,
-            size: Some((CARD_WIDTH, CARD_HEIGHT)),
-            margin: (0, MARGIN_RIGHT, MARGIN_BOTTOM, 0),
+            size: Some((config.width, config.height)),
+            margin: (0, config.margin[0], config.margin[1], 0),
             exclusive_zone: 0,
             keyboard_interactivity: KeyboardInteractivity::None,
-            start_mode: StartMode::TargetScreen(output),
+            start_mode,
             events_transparent: false,
         },
         ..Default::default()
     })
     .run()
+}
+
+/// Warns when the configured output is not present in Sway. `all` is always valid.
+fn validate_output(output: &str) {
+    if output.eq_ignore_ascii_case("all") {
+        return;
+    }
+
+    let result = Command::new("swaymsg")
+        .args(["-t", "get_outputs", "-r"])
+        .output();
+    match result {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let needle = format!("\"name\": \"{output}\"");
+            if !stdout.contains(&needle) {
+                warn!(%output, "configured output not found in Sway; the surface may not appear");
+            }
+        }
+        Ok(out) => warn!(
+            %output,
+            status = ?out.status,
+            "swaymsg get_outputs failed; cannot validate output"
+        ),
+        Err(err) => warn!(%output, error = %err, "swaymsg not available; cannot validate output"),
+    }
 }

@@ -2,16 +2,19 @@
 //!
 //! This module handles:
 //! - Capturing audio from the default monitor sink via `parec`
-//! - FFT-based spectrum analysis with 13 logarithmic bands
-//! - Smoothing and quantization for the VFD 13×8 matrix
+//! - FFT-based spectrum analysis with configurable logarithmic bands
+//! - Smoothing and quantization for the VFD matrix
 //! - Integration with iced via subscriptions
 
 pub mod capture;
 pub mod spectrum;
 
-pub use capture::{AudioEvent, audio_subscription};
-#[allow(unused_imports)] // Re-exported for public API
-pub use spectrum::{ATTACK, BANDS, DECAY, F_MAX, F_MIN, FFT_SIZE, HOP, ROWS, SAMPLE_RATE};
+pub use capture::{AudioEvent, CaptureConfig, audio_subscription};
+#[allow(unused_imports)] // Re-exported for public API and tests
+pub use spectrum::{
+    ATTACK, DECAY, DEFAULT_BANDS, DEFAULT_ROWS, F_MAX, F_MIN, FFT_SIZE, HOP, SAMPLE_RATE,
+    SpectrumConfig,
+};
 
 #[cfg(test)]
 mod tests {
@@ -19,9 +22,8 @@ mod tests {
 
     #[test]
     fn constants_exported() {
-        // Verify constants are accessible
-        assert_eq!(BANDS, 13);
-        assert_eq!(ROWS, 8);
+        assert_eq!(DEFAULT_BANDS, 13);
+        assert_eq!(DEFAULT_ROWS, 8);
         assert_eq!(SAMPLE_RATE, 48_000);
         assert_eq!(FFT_SIZE, 2048);
         assert_eq!(HOP, 1024);

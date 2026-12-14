@@ -40,19 +40,17 @@ Ver el fundamento en [decisiones.md](decisiones.md#adr-004-capa-bottom).
 
 | Módulo | Responsabilidad |
 | --- | --- |
-| `main.rs` | Arranca logging, lee config y lanza `iced_layershell::application` con los ajustes de la superficie. |
+| `main.rs` | Arranca logging, carga `Config`, valida la salida contra Sway y lanza `iced_layershell::daemon` con los ajustes de la superficie. |
 | `app.rs` | `State`, `Message`, `update`, `view` de iced. Es el único sitio que muta el estado de la UI. |
-| `config.rs` | Serde/TOML, valores por defecto y resolución de tema. |
+| `config.rs` | Parser TOML, valores por defecto, validación, paleta Waybar (`colors.css`) y resolución de tema. |
 | `mpris/client.rs` | Enumera nombres en D-Bus, crea proxies y decide el reproductor activo. |
 | `mpris/model.rs` | `Track`, `PlaybackStatus`, `PlayerSnapshot`; conversiones desde `a{sv}`. |
 | `mpris/service.rs` | Tarea `tokio` que suscribe a cambios y envía `Snapshot` a iced por canal. |
 | `artwork.rs` | Resuelve `mpris:artUrl`, descarga (`spawn_blocking`)/copia, decodifica, aplica estilo VFD/recorte y cachea. |
-| `audio/capture.rs` | Lanza `parec` y lee PCM en un hilo; publica muestras. |
+| `audio/capture.rs` | Lanza `parec`, lee PCM en un hilo, limita la emisión a ~30 fps y publica bandas. |
 | `audio/spectrum.rs` | Ventana Hann, FFT y mapeo logarítmico a columnas VFD. |
-| `ui/card.rs` | Composición de la tarjeta VFD: portada mini, texto, dial de progreso y botonera inferior. |
-| `ui/theme.rs` | Paleta VFD por defecto y carga opcional de `~/.config/waybar/colors.css`. |
-| `ui/icons.rs` | Glifos Nerd Font / iconos pixelados para los controles. |
-| `ui/visualizer.rs` | Matriz de bloques VFD con celdas fantasma y bailarines dot-matrix. |
+| `ui/card.rs` | Composición de la tarjeta VFD: portada mini, texto, dial de progreso, botonera inferior, ecualizador y bailarines. |
+| `ui/theme.rs` | Paleta VFD por defecto y constantes de layout. La paleta Waybar se resuelve en `config.rs`. |
 
 ## Modelo de datos
 
@@ -102,23 +100,26 @@ flowchart TB
 - Los workers terminan al pausar o al cerrar el reproductor.
 - Los mensajes que llegan tarde (por ejemplo, una portada de una pista anterior) se descartan comparando `trackid`.
 
-## Estructura de ficheros prevista
+## Estructura de ficheros actual
 
 ```text
 wayplay/
 ├── Cargo.toml
-├── README.md
-├── docs/                 # esta carpeta
+├── config/config.toml     # plantilla comentada
 ├── systemd/wayplay.service
+├── docs/                  # esta carpeta
 └── src/
     ├── main.rs
     ├── app.rs
     ├── config.rs
     ├── artwork.rs
+    ├── error.rs
     ├── mpris/{mod.rs, client.rs, model.rs, service.rs}
     ├── audio/{mod.rs, capture.rs, spectrum.rs}
-    └── ui/{mod.rs, card.rs, theme.rs, icons.rs, visualizer.rs}
+    └── ui/{mod.rs, card.rs, theme.rs}
 ```
+
+La unidad `wayplay.service` vive en `systemd/wayplay.service` y se instala en `~/.config/systemd/user/`; ver [instalacion.md](instalacion.md).
 
 ## Ciclo de repintado
 
@@ -144,4 +145,4 @@ La superficie es pequeña (640×172 a escala 1), así que `tiny-skia` puede repi
 
 ## Detalles de layer-shell
 
-La ventana se configura con `LayerShellSettings`: `anchor = Bottom | Right`, `size = Some((640, 172))`, `exclusive_zone = 0`, `layer = Bottom`, `keyboard_interactivity = None`, margen inferior/derecho de 24 px y salida `eDP-1`. Los nombres exactos de los campos se confirmarán contra la documentación de `iced_layershell` 0.19.1 al implementar; el crate expone acciones `#[to_layer_message]` como `LayerChange`, `ExclusiveZoneChange`, `KeyboardInteractivityChange` y `SetInputRegion`.
+La ventana se configura con `LayerShellSettings`: `anchor = Bottom | Right`, `size = Some((width, height))` según `config.toml`, `exclusive_zone = 0`, `layer` según configuración, `keyboard_interactivity = None`, márgenes `[right, bottom]` y salida `TargetScreen(output)` o `AllScreens` cuando `output = "all"`. El crate expone acciones `#[to_layer_message]` como `LayerChange`, `ExclusiveZoneChange`, `KeyboardInteractivityChange` y `SetInputRegion`. La región de entrada de los controles se aplica a la primera superficie; con `output = "all"` las demás permanecen click-through.

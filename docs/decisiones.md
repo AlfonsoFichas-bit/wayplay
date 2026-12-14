@@ -177,13 +177,13 @@ Registro de las decisiones acordadas. Cada una indica contexto, decisión, alter
 ## ADR-012: Una superficie por salida, empezando por `eDP-1`
 
 - **Fecha:** 2026-12-01
-- **Estado:** a revisar
+- **Estado:** aceptada (Fase 4)
 
 **Contexto:** el equipo tiene una sola salida, pero el diseño debe contemplar multi-monitor.
 
-**Decisión:** la primera versión acepta `output = "eDP-1"` y `output = "all"` (planificado). Se empieza por una sola superficie.
+**Decisión:** se acepta `output = "eDP-1"` para una salida concreta y `output = "all"` para crear una superficie por salida. El valor por defecto sigue siendo una sola superficie.
 
-**Consecuencias:** `iced_layershell` permite varias ventanas/superficies, pero la API exacta y el coste de un visualizador por salida se validarán cuando haga falta. Con una pantalla no bloquea el MVP.
+**Consecuencias:** `iced_layershell`/`layershellev` crean una superficie por salida con `StartMode::AllScreens`. La región de entrada de los controles se aplica a la primera superficie; las demás son click-through. El visualizador se comparte entre superficies, así que no se captura audio dos veces.
 
 ---
 

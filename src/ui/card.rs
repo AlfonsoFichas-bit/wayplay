@@ -5,8 +5,9 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, image, row, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
+use crate::config::Config;
 use crate::mpris::{ControlCommand, PlaybackStatus, PlayerSnapshot, format_duration};
-use crate::ui::theme::{ART_SIZE, CARD_HEIGHT, CARD_WIDTH, VfdPalette};
+use crate::ui::theme::VfdPalette;
 
 /// Shared canvas caches stored in application state.
 #[derive(Default)]
@@ -79,17 +80,22 @@ pub fn view<'a>(
     artwork: Option<&'a image::Handle>,
     clock_hhmm: &'a str,
     now: Instant,
+    config: &'a Config,
     palette: VfdPalette,
     caches: &'a CardCaches,
-    audio_bands: [f32; 13],
+    audio_bands: &'a [f32],
     dance_frame: u64,
 ) -> Element<'a, crate::app::Message> {
     let is_playing = snapshot.is_some_and(|s| s.status == PlaybackStatus::Playing);
+    let art_size = config.art_size;
+    let small_size = config.font_size.saturating_sub(2).max(8);
+    let normal_size = config.font_size;
+    let title_size = config.title_size;
 
     let art_widget: Element<'a, crate::app::Message> = match artwork {
         Some(handle) => image(handle.clone())
-            .width(ART_SIZE)
-            .height(ART_SIZE)
+            .width(art_size)
+            .height(art_size)
             .into(),
         None => Canvas::new(ArtworkPlaceholder {
             cache: &caches.art_placeholder,
@@ -98,8 +104,8 @@ pub fn view<'a>(
                 .and_then(|s| s.track.as_ref())
                 .and_then(|t| t.artist.chars().next().or_else(|| t.title.chars().next())),
         })
-        .width(ART_SIZE)
-        .height(ART_SIZE)
+        .width(art_size)
+        .height(art_size)
         .into(),
     };
 
@@ -130,11 +136,11 @@ pub fn view<'a>(
 
     let metadata_and_dial = column![
         text(header_left)
-            .size(11)
+            .size(small_size)
             .color(palette.muted)
             .wrapping(Wrapping::None),
         text(title_str)
-            .size(17)
+            .size(title_size)
             .color(if snapshot.is_some() {
                 palette.cyan
             } else {
@@ -146,7 +152,7 @@ pub fn view<'a>(
         } else {
             subtitle_str
         })
-        .size(12)
+        .size(normal_size)
         .color(palette.muted)
         .wrapping(Wrapping::None),
         row![
@@ -158,7 +164,7 @@ pub fn view<'a>(
             .width(Length::Fill)
             .height(16),
             text(time_str)
-                .size(11)
+                .size(small_size)
                 .color(if is_playing {
                     palette.cyan
                 } else {
@@ -173,26 +179,30 @@ pub fn view<'a>(
     .width(Length::FillPortion(6));
 
     let badge_text = if is_playing { "STEREO" } else { "MPRIS" };
-    let dancers_and_eq = column![
-        row![
-            text(badge_text)
-                .size(11)
-                .color(if is_playing {
-                    palette.magenta
-                } else {
-                    palette.muted
-                })
+    let mut dancers_and_eq = column![row![
+        text(badge_text)
+            .size(small_size)
+            .color(if is_playing {
+                palette.magenta
+            } else {
+                palette.muted
+            })
+            .wrapping(Wrapping::None),
+        container(
+            text(clock_hhmm)
+                .size(small_size)
+                .color(palette.cyan)
                 .wrapping(Wrapping::None),
-            container(
-                text(clock_hhmm)
-                    .size(11)
-                    .color(palette.cyan)
-                    .wrapping(Wrapping::None),
-            )
-            .width(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Right),
-        ],
-        row![
+        )
+        .width(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Right),
+    ]]
+    .spacing(4)
+    .width(Length::FillPortion(5));
+
+    let mut viz_row: Vec<Element<'a, crate::app::Message>> = Vec::new();
+    if config.show_dancers {
+        viz_row.push(
             Canvas::new(DancersCanvas {
                 cache: &caches.dancers,
                 frame: dance_frame,
@@ -200,20 +210,27 @@ pub fn view<'a>(
                 palette,
             })
             .width(46)
-            .height(76),
+            .height(76)
+            .into(),
+        );
+    }
+    if config.show_visualizer {
+        viz_row.push(
             Canvas::new(EqualizerCanvas {
                 cache: &caches.equalizer,
                 bands: audio_bands,
+                rows: config.visualizer_rows,
                 active: is_playing,
                 palette,
             })
             .width(Length::Fill)
-            .height(76),
-        ]
-        .spacing(8),
-    ]
-    .spacing(4)
-    .width(Length::FillPortion(5));
+            .height(76)
+            .into(),
+        );
+    }
+    if !viz_row.is_empty() {
+        dancers_and_eq = dancers_and_eq.push(row(viz_row).spacing(8));
+    }
 
     let top_band = row![art_widget, metadata_and_dial, dancers_and_eq]
         .spacing(12)
@@ -222,7 +239,7 @@ pub fn view<'a>(
 
     let (can_prev, can_toggle, can_next, player_label) = control_state(snapshot);
 
-    let controls_enabled = crate::app::CONTROLS_ENABLED;
+    let controls_enabled = config.controls;
     let prev_enabled = controls_enabled && can_prev;
     let toggle_enabled = controls_enabled && can_toggle;
     let next_enabled = controls_enabled && can_next;
@@ -235,6 +252,7 @@ pub fn view<'a>(
             false,
             prev_enabled,
             palette,
+            small_size,
             prev_enabled.then_some(crate::app::Message::Control(ControlCommand::Previous)),
         ),
         hw_button(
@@ -242,6 +260,7 @@ pub fn view<'a>(
             is_playing,
             toggle_enabled,
             palette,
+            small_size,
             toggle_enabled.then_some(crate::app::Message::Control(ControlCommand::PlayPause)),
         ),
         hw_button(
@@ -249,6 +268,7 @@ pub fn view<'a>(
             false,
             next_enabled,
             palette,
+            small_size,
             next_enabled.then_some(crate::app::Message::Control(ControlCommand::Next)),
         ),
         hw_button(
@@ -256,6 +276,7 @@ pub fn view<'a>(
             snapshot.is_some(),
             player_enabled,
             palette,
+            small_size,
             player_enabled.then_some(crate::app::Message::CyclePlayer),
         ),
     ]
@@ -264,8 +285,8 @@ pub fn view<'a>(
     let card_content = column![top_band, controls].spacing(8).padding([10, 12]);
 
     container(card_content)
-        .width(CARD_WIDTH)
-        .height(CARD_HEIGHT)
+        .width(config.width)
+        .height(config.height)
         .style(move |_theme| container::Style {
             background: Some(palette.background.into()),
             border: iced::Border {
@@ -276,6 +297,47 @@ pub fn view<'a>(
             ..Default::default()
         })
         .into()
+}
+
+/// Renders a transparent surface used when `hide_on_pause` is active.
+pub fn hidden_view(config: &Config) -> Element<'_, crate::app::Message> {
+    container(column![])
+        .width(config.width)
+        .height(config.height)
+        .style(|_theme| container::Style {
+            background: Some(Color::TRANSPARENT.into()),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Renders the large dot-matrix clock shown when no player is active.
+pub fn clock_view<'a>(
+    config: &Config,
+    palette: VfdPalette,
+    clock_hhmm: &'a str,
+) -> Element<'a, crate::app::Message> {
+    let clock_size = (config.height as f32 * 0.55).clamp(24.0, 160.0) as u32;
+    container(
+        text(clock_hhmm)
+            .size(clock_size)
+            .color(palette.cyan)
+            .wrapping(Wrapping::None),
+    )
+    .width(config.width)
+    .height(config.height)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .style(move |_theme| container::Style {
+        background: Some(palette.background.into()),
+        border: iced::Border {
+            color: palette.muted,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 /// Resolves which hardware buttons are enabled and the player label.
@@ -304,6 +366,7 @@ fn hw_button<'a>(
     active: bool,
     enabled: bool,
     palette: VfdPalette,
+    font_size: u32,
     on_press: Option<crate::app::Message>,
 ) -> Element<'a, crate::app::Message> {
     let (fg, border, bg) = if !enabled {
@@ -329,7 +392,7 @@ fn hw_button<'a>(
     let btn = button(
         container(
             text(truncate_ellipsis(&label, 12))
-                .size(11)
+                .size(font_size)
                 .color(fg)
                 .wrapping(Wrapping::None)
                 .width(Length::Fill)
@@ -641,7 +704,8 @@ impl<'a> canvas::Program<crate::app::Message> for DancersCanvas<'a> {
 
 struct EqualizerCanvas<'a> {
     cache: &'a canvas::Cache,
-    bands: [f32; 13],
+    bands: &'a [f32],
+    rows: usize,
     active: bool,
     palette: VfdPalette,
 }
@@ -657,28 +721,30 @@ impl<'a> canvas::Program<crate::app::Message> for EqualizerCanvas<'a> {
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry<Renderer>> {
+        use crate::audio::spectrum::{active_rows, quantize_span};
+
         let geom = self.cache.draw(renderer, bounds.size(), |frame| {
-            let cols = 13usize;
-            let rows = 8usize;
+            let cols = self.bands.len().max(1);
+            let rows = self.rows.max(2);
             let gap = 2.0;
             let cell_w = (bounds.width - gap * (cols as f32 - 1.0)) / cols as f32;
             let cell_h = (bounds.height - gap * (rows as f32 - 1.0)) / rows as f32;
 
             for (col, &level) in self.bands.iter().enumerate() {
-                // Quantize level to 0-4 (half-span from center)
                 let span = if self.active {
-                    (level * 4.0).round() as usize
+                    quantize_span(level, rows)
                 } else {
                     0
                 };
-                let top_active = 4usize.saturating_sub(span);
-                let bot_active = 3 + span;
+                let (top_active, bot_active) = active_rows(span, rows);
 
                 for row in 0..rows {
                     let x = col as f32 * (cell_w + gap);
                     let y = row as f32 * (cell_h + gap);
                     let is_active = self.active && row >= top_active && row <= bot_active;
-                    let is_peak_cap = is_active && (row == 0 || row == rows - 1);
+                    // Outer active cells highlight in magenta once the bar expands beyond center
+                    let is_peak_cap =
+                        is_active && span >= 2 && (row == top_active || row == bot_active);
                     let color = if !is_active {
                         self.palette.ghost
                     } else if is_peak_cap {

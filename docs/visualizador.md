@@ -1,5 +1,7 @@
 # Visualizador
 
+> **Estado:** implementado (Fases 3–4). La captura vive en `src/audio/capture.rs`, el análisis espectral en `src/audio/spectrum.rs` y el dibujo de la matriz y los bailarines en `src/ui/card.rs`. Bandas, filas, FPS y rango de frecuencias se leen de `config.toml` (`visualizer_bars`, `visualizer_rows`, `visualizer_fps`, `visualizer_min_hz`, `visualizer_max_hz`). La emisión se limita por defecto a ~30 fps y `parec` se reintenta con retroceso de 1 a 30 s si falla.
+
 ## Objetivo
 
 Mostrar un ecualizador VFD de bloques discretos (con celdas fantasma y simetría vertical al estilo [vid/radio/radio-vfd.mp4](vid/radio/radio-vfd.mp4)) que reaccione al audio real mientras el reproductor está en `Playing`, sin depender de `cava` y sin consumir CPU en pausa.

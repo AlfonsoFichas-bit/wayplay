@@ -1,11 +1,9 @@
-use iced::{Color, Font};
+use iced::Color;
 
 pub const CARD_WIDTH: u32 = 640;
 pub const CARD_HEIGHT: u32 = 172;
 pub const ART_SIZE: u32 = 72;
 pub const ART_RADIUS: u32 = 4;
-
-pub const VFD_FONT: Font = Font::with_name("JetBrainsMono Nerd Font Mono");
 
 /// Color palette for the VFD display.
 #[derive(Debug, Clone, Copy)]

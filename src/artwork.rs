@@ -20,7 +20,6 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum ArtStyle {
     #[default]
     Vfd,
-    #[allow(dead_code)] // Selectable via Fase 4 config.toml (`art_style = "color"`).
     Color,
 }
 

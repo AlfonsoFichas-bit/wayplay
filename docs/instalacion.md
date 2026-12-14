@@ -1,6 +1,6 @@
 # Instalación
 
-Pasos previstos para compilar y ejecutar Wayplay en Manjaro Sway. Aún no hay código; los comandos de compilación funcionarán cuando exista el crate.
+Pasos para compilar e instalar Wayplay en Manjaro Sway. El crate compila y las fases 0–4 están implementadas: configuración TOML integrada, tema VFD/Waybar, multi-monitor, unidad systemd en el repo y `config.toml` de ejemplo.
 
 ## 1. Requisitos
 
@@ -10,7 +10,7 @@ Pasos previstos para compilar y ejecutar Wayplay en Manjaro Sway. Aún no hay c�
 | `wayland-client` | 1.26.0 | Nada |
 | `xkbcommon` | 1.13.2 | Nada |
 | `cc`, `pkg-config` | Presentes | Nada |
-| `rustc`/`cargo` | **Ausentes** | Instalar con rustup |
+| `rustc`/`cargo` | Instalados con rustup (1.100.1) | Nada |
 | `parec` | Presente (PipeWire) | Nada |
 | Nerd Font | JetBrainsMono Nerd Font | Nada |
 
@@ -56,15 +56,18 @@ Si falla por no encontrar la sesión Wayland, ejecutarlo desde una terminal dent
 
 ```bash
 mkdir -p ~/.config/wayplay ~/.cache/wayplay/art
+cp config/config.toml ~/.config/wayplay/config.toml
 ```
 
-- Configuración: `~/.config/wayplay/config.toml` (ver [configuracion.md](configuracion.md)).
+- Configuración: `~/.config/wayplay/config.toml` (ver [configuracion.md](configuracion.md)). La plantilla comentada vive en `config/config.toml`.
 - Caché de portadas: `~/.cache/wayplay/art/`.
 - Logs: `journalctl --user -u wayplay` cuando corre como servicio.
 
+Si no se copia la plantilla, Wayplay arranca con los valores por defecto y no falla.
+
 ## 5. Servicio systemd de usuario
 
-Crear `~/.config/systemd/user/wayplay.service`:
+La unidad vive en el repo: [`systemd/wayplay.service`](../systemd/wayplay.service).
 
 ```ini
 [Unit]
@@ -78,14 +81,17 @@ Type=simple
 ExecStart=%h/.local/bin/wayplay
 Restart=on-failure
 RestartSec=1
+Environment=RUST_LOG=wayplay=info
 
 [Install]
 WantedBy=sway-session.target
 ```
 
-Activar:
+Instalar y activar:
 
 ```bash
+mkdir -p ~/.config/systemd/user
+cp systemd/wayplay.service ~/.config/systemd/user/wayplay.service
 systemctl --user daemon-reload
 systemctl --user enable --now wayplay.service
 systemctl --user status wayplay.service

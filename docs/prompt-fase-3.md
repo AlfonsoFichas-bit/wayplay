@@ -1,5 +1,7 @@
 # Tarea: implementar Fase 3 de Wayplay — visualizador VFD con audio real
 
+> **Estado:** completada e incluida en el commit `7a8b84b`. Este documento se conserva como registro de la tarea; no es una fase pendiente.
+
 ## Contexto
 
 Repositorio: `/home/rook/TGZ/source/wayplay`

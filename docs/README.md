@@ -2,7 +2,7 @@
 
 Widget de música para el fondo de pantalla de **Manjaro Sway**, escrito en Rust.
 
-> **Estado:** Fases 0, 1 y 2 implementadas (2026-12-02). El widget muestra la tarjeta VFD con metadatos MPRIS, portada, dial de progreso interpolado, tiempos y botonera interactiva con región de entrada limitada.
+> **Estado:** Fases 0–4 implementadas (2026-12-04). La tarjeta VFD incluye metadatos MPRIS, portada, dial de progreso interpolado, botonera interactiva y visualizador con audio real (FFT de 13 bandas × 8 filas y bailarines). La configuración `~/.config/wayplay/config.toml` se aplica al arranque (tamaño, posición, capa, tema VFD/Waybar, salida, controles y visualizador) y el repo incluye la unidad systemd y un `config.toml` de ejemplo.
 
 ## Qué es
 
@@ -23,10 +23,10 @@ No es una TUI: no usa `ratatui` ni vive dentro de una terminal. Es una ventana W
 | Configuración | TOML en `~/.config/wayplay/config.toml` |
 | Arranque | Servicio `systemd --user` ligado a `sway-session.target` |
 
-## Inicio rápido (planificado)
+## Inicio rápido
 
 ```bash
-# 1. Toolchain (rustc/cargo no estaba instalado en el equipo de destino)
+# 1. Toolchain (si rustc/cargo no están instalados)
 rustup default stable
 
 # 2. Compilar e instalar
@@ -34,10 +34,16 @@ cd ~/TGZ/source/wayplay
 cargo build --release
 install -Dm755 target/release/wayplay ~/.local/bin/wayplay
 
-# 3. Ocultar el overlay de atajos de Manjaro Sway
+# 3. Configuración y unidad systemd de ejemplo
+mkdir -p ~/.config/wayplay ~/.config/systemd/user
+cp config/config.toml ~/.config/wayplay/config.toml
+cp systemd/wayplay.service ~/.config/systemd/user/wayplay.service
+
+# 4. Ocultar el overlay de atajos de Manjaro Sway
 touch ~/.local/help_disabled
 
-# 4. Arrancar con la sesión
+# 5. Arrancar con la sesión
+systemctl --user daemon-reload
 systemctl --user enable --now wayplay.service
 ```
 

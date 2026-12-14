@@ -21,8 +21,23 @@ use crate::mpris::model::{
     PlaybackStatus, PlayerSnapshot, is_valid_player_bus_name, select_active_player,
 };
 
-const POLL_POSITION_INTERVAL: Duration = Duration::from_millis(1000);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Runtime MPRIS parameters resolved from `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MprisConfig {
+    pub poll_position_ms: u64,
+    pub preferred_player: Option<String>,
+}
+
+impl Default for MprisConfig {
+    fn default() -> Self {
+        Self {
+            poll_position_ms: 1000,
+            preferred_player: None,
+        }
+    }
+}
 
 /// Commands sent from the UI to the MPRIS service.
 #[derive(Debug, Clone)]
@@ -53,12 +68,12 @@ pub enum MprisEvent {
 }
 
 /// Iced subscription stream producing MPRIS player snapshots.
-pub fn mpris_subscription() -> impl Stream<Item = MprisEvent> {
-    stream::channel(32, async |mut output| {
+pub fn mpris_subscription(config: MprisConfig) -> impl Stream<Item = MprisEvent> + 'static {
+    stream::channel(32, async move |mut output| {
         let mut backoff = Duration::from_secs(1);
 
         loop {
-            match run_mpris_loop(&mut output).await {
+            match run_mpris_loop(&mut output, &config).await {
                 Ok(()) => break,
                 Err(err) => {
                     warn!(error = %err, delay_s = backoff.as_secs(), "MPRIS session loop disconnected; retrying");
@@ -71,7 +86,10 @@ pub fn mpris_subscription() -> impl Stream<Item = MprisEvent> {
     })
 }
 
-async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayError> {
+async fn run_mpris_loop(
+    output: &mut Sender<MprisEvent>,
+    config: &MprisConfig,
+) -> Result<(), WayplayError> {
     let conn = Connection::session().await?;
     let dbus = DBusProxy::new(&conn).await?;
 
@@ -109,7 +127,7 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
     }
 
     let mut last_active: Option<String> = None;
-    let mut pinned: Option<String> = None;
+    let mut pinned: Option<String> = config.preferred_player.clone();
     let mut current_snapshot =
         refresh_active(&conn, &players, pinned.as_deref(), &mut last_active).await;
     info!(
@@ -121,7 +139,9 @@ async fn run_mpris_loop(output: &mut Sender<MprisEvent>) -> Result<(), WayplayEr
         .send(MprisEvent::Snapshot(current_snapshot.clone()))
         .await;
 
-    let mut poll_ticker = tokio::time::interval(POLL_POSITION_INTERVAL);
+    let mut poll_ticker = tokio::time::interval(Duration::from_millis(
+        config.poll_position_ms.clamp(100, 60_000),
+    ));
     poll_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {

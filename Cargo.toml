@@ -22,10 +22,12 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "gif",
 ] }
+rustfft = "6"
+serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = "3.5"
 zbus = { version = "6.6", default-features = false, features = ["tokio", "proxy"] }
-rustfft = "6"

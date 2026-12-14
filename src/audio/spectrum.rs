@@ -1,26 +1,29 @@
-use rustfft::{FftPlanner, num_complex::Complex};
+use std::sync::Arc;
 
-/// Sample rate in Hz.
+use rustfft::{Fft, FftPlanner, num_complex::Complex};
+
+/// Default sample rate in Hz.
 pub const SAMPLE_RATE: usize = 48_000;
 
 /// FFT size (must be a power of 2).
 pub const FFT_SIZE: usize = 2048;
 
 /// Hop size between FFT windows.
-#[allow(dead_code)] // Used in Phase 4 config
 pub const HOP: usize = 1024;
 
-/// Number of frequency bands (columns in the VFD matrix).
-pub const BANDS: usize = 13;
+/// Ring buffer capacity in samples (tolerates capture jitter).
+const RING_SIZE: usize = FFT_SIZE * 2;
 
-/// Number of rows in the VFD matrix (symmetric around center).
-#[allow(dead_code)] // Used in Phase 4 config
-pub const ROWS: usize = 8;
+/// Default number of frequency bands (columns in the VFD matrix).
+pub const DEFAULT_BANDS: usize = 13;
 
-/// Minimum frequency for the lowest band.
+/// Default number of rows in the VFD matrix (symmetric around center).
+pub const DEFAULT_ROWS: usize = 8;
+
+/// Default minimum frequency for the lowest band.
 pub const F_MIN: f32 = 40.0;
 
-/// Maximum frequency for the highest band.
+/// Default maximum frequency for the highest band.
 pub const F_MAX: f32 = 16_000.0;
 
 /// Attack coefficient for smoothing (0.0 to 1.0).
@@ -29,121 +32,163 @@ pub const ATTACK: f32 = 0.50;
 /// Decay coefficient for smoothing (0.0 to 1.0).
 pub const DECAY: f32 = 0.12;
 
-/// Fixed dB range for normalization: -70 dB to -10 dB.
+/// Fixed dBFS range for normalization: -70 dB to -10 dB.
 const DB_MIN: f32 = -70.0;
 const DB_MAX: f32 = -10.0;
 
-/// Precomputed Hann window for FFT_SIZE.
+/// Runtime spectrum parameters resolved from `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SpectrumConfig {
+    pub bands: usize,
+    pub rows: usize,
+    pub min_hz: u32,
+    pub max_hz: u32,
+}
+
+impl Default for SpectrumConfig {
+    fn default() -> Self {
+        Self {
+            bands: DEFAULT_BANDS,
+            rows: DEFAULT_ROWS,
+            min_hz: F_MIN as u32,
+            max_hz: F_MAX as u32,
+        }
+    }
+}
+
+impl SpectrumConfig {
+    pub fn min_hz_f32(self) -> f32 {
+        self.min_hz as f32
+    }
+
+    pub fn max_hz_f32(self) -> f32 {
+        self.max_hz as f32
+    }
+}
+
+/// Precomputed Hann window for `FFT_SIZE`.
 pub fn hann_window() -> [f32; FFT_SIZE] {
     let mut window = [0.0f32; FFT_SIZE];
-    for (n, w) in window.iter_mut().enumerate().take(FFT_SIZE) {
+    for (n, w) in window.iter_mut().enumerate() {
         *w = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * n as f32 / (FFT_SIZE - 1) as f32).cos());
     }
     window
 }
 
-/// Precomputed band edge frequencies (Hz) for BANDS logarithmic bands between F_MIN and F_MAX.
-pub fn band_edges() -> [f32; BANDS + 1] {
-    let mut edges = [0.0f32; BANDS + 1];
-    for (i, e) in edges.iter_mut().enumerate().take(BANDS + 1) {
-        *e = F_MIN * (F_MAX / F_MIN).powf(i as f32 / BANDS as f32);
+/// Precomputed band edge frequencies (Hz) for `bands` logarithmic bands.
+pub fn band_edges(bands: usize, min_hz: f32, max_hz: f32) -> Vec<f32> {
+    let bands = bands.max(1);
+    let mut edges = Vec::with_capacity(bands + 1);
+    for i in 0..=bands {
+        edges.push(min_hz * (max_hz / min_hz).powf(i as f32 / bands as f32));
     }
     edges
 }
 
 /// Precomputed FFT bin indices for each band.
-pub fn band_bin_ranges() -> [(usize, usize); BANDS] {
-    let edges = band_edges();
+pub fn band_bin_ranges(bands: usize, min_hz: f32, max_hz: f32) -> Vec<(usize, usize)> {
+    let edges = band_edges(bands, min_hz, max_hz);
     let bin_width = SAMPLE_RATE as f32 / FFT_SIZE as f32;
-    let mut ranges = [(0usize, 0usize); BANDS];
+    let mut ranges = Vec::with_capacity(bands.max(1));
 
-    for i in 0..BANDS {
+    for i in 0..bands.max(1) {
         let f_low = edges[i];
         let f_high = edges[i + 1];
         let bin_low = (f_low / bin_width).floor() as usize;
         let bin_high = (f_high / bin_width).ceil() as usize;
-        // Ensure at least one bin per band and clamp to valid range
+        // Ensure at least one bin per band and clamp to Nyquist
         let bin_low = bin_low.min(FFT_SIZE / 2);
         let bin_high = (bin_high.max(bin_low + 1)).min(FFT_SIZE / 2);
-        ranges[i] = (bin_low, bin_high);
+        ranges.push((bin_low, bin_high));
     }
     ranges
 }
 
-/// Quantizes a normalized level (0.0 to 1.0) to a symmetric span of rows (0 to 4).
+/// Quantizes a normalized level (0.0 to 1.0) to a symmetric span of rows.
 /// Returns the half-span (number of rows from center in each direction).
-#[allow(dead_code)] // Used in Phase 4 config
-pub fn quantize_span(level: f32) -> usize {
-    (level * 4.0).round() as usize
+pub fn quantize_span(level: f32, rows: usize) -> usize {
+    let half = rows.max(2) / 2;
+    (level.clamp(0.0, 1.0) * half as f32).round() as usize
 }
 
 /// Computes the active row range for a given half-span.
-/// Center rows are 3 and 4 (0-indexed), so span=0 gives rows 3..=4 (empty),
-/// span=4 gives rows 0..=7 (full height).
-#[allow(dead_code)] // Used in Phase 4 config
-pub fn active_rows(span: usize) -> (usize, usize) {
-    let top = 4usize.saturating_sub(span);
-    let bottom = 3 + span;
+/// Center rows are the two middle rows, so span=0 gives an empty range
+/// and a full span covers the whole matrix.
+pub fn active_rows(span: usize, rows: usize) -> (usize, usize) {
+    let rows = rows.max(2);
+    let top = (rows / 2).saturating_sub(span);
+    let bottom = ((rows - 1) / 2 + span).min(rows - 1);
     (top, bottom)
 }
 
-/// Audio spectrum analyzer with FFT, band extraction, smoothing, and quantization.
+/// Audio spectrum analyzer with FFT, band extraction, smoothing, and hop tracking.
 pub struct SpectrumAnalyzer {
-    planner: FftPlanner<f32>,
+    fft: Arc<dyn Fft<f32>>,
     window: [f32; FFT_SIZE],
-    band_ranges: [(usize, usize); BANDS],
+    band_ranges: Vec<(usize, usize)>,
     fft_buffer: Vec<Complex<f32>>,
     ring_buffer: Vec<f32>,
     ring_write_pos: usize,
-    smoothed_bands: [f32; BANDS],
+    total_samples: usize,
+    hop_accum: usize,
+    smoothed_bands: Vec<f32>,
     first_frame: bool,
 }
 
 impl SpectrumAnalyzer {
-    /// Creates a new spectrum analyzer.
-    pub fn new() -> Self {
+    /// Creates a new spectrum analyzer with a pre-planned forward FFT.
+    pub fn new(config: SpectrumConfig) -> Self {
         let mut planner = FftPlanner::new();
-        planner.plan_fft_forward(FFT_SIZE);
+        let fft = planner.plan_fft_forward(FFT_SIZE);
+        let bands = config.bands.max(1);
 
         Self {
-            planner,
+            fft,
             window: hann_window(),
-            band_ranges: band_bin_ranges(),
+            band_ranges: band_bin_ranges(bands, config.min_hz_f32(), config.max_hz_f32()),
             fft_buffer: vec![Complex::new(0.0, 0.0); FFT_SIZE],
-            ring_buffer: vec![0.0f32; FFT_SIZE * 2], // 2 * FFT_SIZE for ring buffer
+            ring_buffer: vec![0.0f32; RING_SIZE],
             ring_write_pos: 0,
-            smoothed_bands: [0.0f32; BANDS],
+            total_samples: 0,
+            hop_accum: 0,
+            smoothed_bands: vec![0.0f32; bands],
             first_frame: true,
         }
     }
 
     /// Pushes new audio samples into the ring buffer.
-    /// Returns true if enough samples are available for an FFT frame.
+    /// Returns `true` if a full `FFT_SIZE` window and at least `HOP` new samples are ready.
     pub fn push_samples(&mut self, samples: &[f32]) -> bool {
+        let ring_len = self.ring_buffer.len();
         for &sample in samples {
             self.ring_buffer[self.ring_write_pos] = sample;
-            self.ring_write_pos = (self.ring_write_pos + 1) % self.ring_buffer.len();
+            self.ring_write_pos = (self.ring_write_pos + 1) % ring_len;
         }
-        // We need at least FFT_SIZE samples to compute a frame
-        // With hop = HOP, we can produce a frame every HOP samples
-        self.ring_buffer.len() >= FFT_SIZE
+        self.total_samples = self.total_samples.saturating_add(samples.len());
+        self.hop_accum = self.hop_accum.saturating_add(samples.len());
+
+        self.total_samples >= FFT_SIZE && self.hop_accum >= HOP
     }
 
-    /// Computes the next FFT frame and returns the 13 band levels (0.0 to 1.0).
-    /// Returns None if not enough new samples (hop not reached).
-    pub fn next_frame(&mut self) -> Option<[f32; BANDS]> {
-        // Copy the last FFT_SIZE samples from ring buffer
-        let start =
-            (self.ring_write_pos + self.ring_buffer.len() - FFT_SIZE) % self.ring_buffer.len();
+    /// Computes the next FFT frame over the latest `FFT_SIZE` samples when `HOP` is reached.
+    /// Returns `None` until enough new samples arrive.
+    pub fn next_frame(&mut self) -> Option<Vec<f32>> {
+        if self.total_samples < FFT_SIZE || self.hop_accum < HOP {
+            return None;
+        }
+        // Latest window wins if more than one hop arrived at once; keep remainder < HOP.
+        self.hop_accum %= HOP;
 
-        if start + FFT_SIZE <= self.ring_buffer.len() {
+        let ring_len = self.ring_buffer.len();
+        let start = (self.ring_write_pos + ring_len - FFT_SIZE) % ring_len;
+
+        if start + FFT_SIZE <= ring_len {
             for (i, c) in self.fft_buffer[..FFT_SIZE].iter_mut().enumerate() {
                 c.re = self.ring_buffer[start + i] * self.window[i];
                 c.im = 0.0;
             }
         } else {
-            // Wrapped around
-            let first_part = self.ring_buffer.len() - start;
+            let first_part = ring_len - start;
             for (i, c) in self.fft_buffer[..first_part].iter_mut().enumerate() {
                 c.re = self.ring_buffer[start + i] * self.window[i];
                 c.im = 0.0;
@@ -154,64 +199,56 @@ impl SpectrumAnalyzer {
             }
         }
 
-        // Compute FFT
-        let fft = self.planner.plan_fft_forward(FFT_SIZE);
-        fft.process(&mut self.fft_buffer);
+        self.fft.process(&mut self.fft_buffer);
 
-        // Extract band magnitudes
-        let mut bands = [0.0f32; BANDS];
-        for i in 0..BANDS {
-            let (bin_low, bin_high) = self.band_ranges[i];
+        let inv_n = 1.0 / FFT_SIZE as f32;
+        let mut bands = vec![0.0f32; self.band_ranges.len()];
+        for (band_out, &(bin_low, bin_high)) in bands.iter_mut().zip(&self.band_ranges) {
             let mut max_mag = 0.0f32;
-            for &c in &self.fft_buffer[bin_low..bin_high] {
-                let mag = c.norm();
+            for c in &self.fft_buffer[bin_low..bin_high] {
+                let mag = c.norm() * inv_n;
                 if mag > max_mag {
                     max_mag = mag;
                 }
             }
-            // Convert to dB and normalize
             let db = if max_mag > 0.0 {
                 20.0 * max_mag.log10()
             } else {
                 DB_MIN
             };
-            // Normalize to 0.0..=1.0 with clamp
-            let normalized = ((db - DB_MIN) / (DB_MAX - DB_MIN)).clamp(0.0, 1.0);
-            bands[i] = normalized;
+            *band_out = ((db - DB_MIN) / (DB_MAX - DB_MIN)).clamp(0.0, 1.0);
         }
 
-        // Smooth bands
         if self.first_frame {
-            self.smoothed_bands = bands;
+            self.smoothed_bands.copy_from_slice(&bands);
             self.first_frame = false;
         } else {
-            for i in 0..BANDS {
-                let target = bands[i];
-                let current = self.smoothed_bands[i];
-                if target > current {
-                    self.smoothed_bands[i] = current + ATTACK * (target - current);
+            for (current, &target) in self.smoothed_bands.iter_mut().zip(&bands) {
+                if target > *current {
+                    *current += ATTACK * (target - *current);
                 } else {
-                    self.smoothed_bands[i] = current - DECAY * (current - target);
+                    *current -= DECAY * (*current - target);
                 }
             }
         }
 
-        Some(self.smoothed_bands)
+        Some(self.smoothed_bands.clone())
     }
 
     /// Resets the analyzer state (e.g., on pause/stop).
-    #[allow(dead_code)] // Used in Phase 4
     pub fn reset(&mut self) {
-        self.smoothed_bands = [0.0f32; BANDS];
+        self.smoothed_bands.fill(0.0);
         self.first_frame = true;
         self.ring_write_pos = 0;
+        self.total_samples = 0;
+        self.hop_accum = 0;
         self.ring_buffer.fill(0.0);
     }
 }
 
 impl Default for SpectrumAnalyzer {
     fn default() -> Self {
-        Self::new()
+        Self::new(SpectrumConfig::default())
     }
 }
 
@@ -221,11 +258,12 @@ mod tests {
 
     #[test]
     fn band_edges_are_monotonic_and_in_range() {
-        let edges = band_edges();
-        assert_eq!(edges.len(), BANDS + 1);
+        let config = SpectrumConfig::default();
+        let edges = band_edges(config.bands, config.min_hz_f32(), config.max_hz_f32());
+        assert_eq!(edges.len(), config.bands + 1);
         assert!((edges[0] - F_MIN).abs() < 1.0);
-        assert!((edges[BANDS] - F_MAX).abs() < 1.0);
-        for i in 1..=BANDS {
+        assert!((edges[config.bands] - F_MAX).abs() < 1.0);
+        for i in 1..=config.bands {
             assert!(
                 edges[i] > edges[i - 1],
                 "band edges must be strictly increasing"
@@ -235,7 +273,8 @@ mod tests {
 
     #[test]
     fn band_bin_ranges_non_empty() {
-        let ranges = band_bin_ranges();
+        let config = SpectrumConfig::default();
+        let ranges = band_bin_ranges(config.bands, config.min_hz_f32(), config.max_hz_f32());
         for (low, high) in ranges {
             assert!(high > low, "each band must have at least one bin");
             assert!(high <= FFT_SIZE / 2, "bin range must not exceed Nyquist");
@@ -244,20 +283,16 @@ mod tests {
 
     #[test]
     fn sine_1khz_falls_in_correct_band() {
-        // Generate a 1 kHz sine wave at 48 kHz
-        let mut analyzer = SpectrumAnalyzer::new();
+        let mut analyzer = SpectrumAnalyzer::new(SpectrumConfig::default());
         let mut samples = vec![0.0f32; FFT_SIZE];
         for (i, s) in samples.iter_mut().enumerate() {
             *s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / SAMPLE_RATE as f32).sin();
         }
 
-        analyzer.push_samples(&samples);
+        assert!(analyzer.push_samples(&samples));
         let bands = analyzer.next_frame().expect("should produce frame");
 
-        // With logarithmic mapping f(i) = F_MIN * (F_MAX/F_MIN)^(i/BANDS):
-        // Band 6: ~637-1010 Hz, Band 7: ~1010-1602 Hz
-        // 1000 Hz is at the boundary (bin 43 = 1007.8 Hz, shared by both bands due to bin overlap)
-        // Peak can fall in band 6 or 7 depending on spectral leakage
+        // 1 kHz sits on the boundary between band 6 (~635-1007 Hz) and band 7 (~1007-1597 Hz).
         let max_band = bands
             .iter()
             .enumerate()
@@ -266,14 +301,13 @@ mod tests {
             .0;
         assert!(
             (6..=7).contains(&max_band),
-            "1 kHz should peak in band 6 or 7, got {}",
-            max_band
+            "1 kHz should peak in band 6 or 7, got {max_band}"
         );
     }
 
     #[test]
     fn silence_produces_zero_bands() {
-        let mut analyzer = SpectrumAnalyzer::new();
+        let mut analyzer = SpectrumAnalyzer::new(SpectrumConfig::default());
         let silence = vec![0.0f32; FFT_SIZE];
         analyzer.push_samples(&silence);
         let bands = analyzer.next_frame().expect("should produce frame");
@@ -284,61 +318,93 @@ mod tests {
 
     #[test]
     fn attack_and_decay_smoothing() {
-        let mut analyzer = SpectrumAnalyzer::new();
+        let mut analyzer = SpectrumAnalyzer::new(SpectrumConfig::default());
 
-        // Push a strong signal
         let mut strong = vec![0.0f32; FFT_SIZE];
         for (i, s) in strong.iter_mut().enumerate() {
             *s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / SAMPLE_RATE as f32).sin();
         }
         analyzer.push_samples(&strong);
         let frame1 = analyzer.next_frame().expect("frame 1");
-        let level1 = frame1[5]; // 1 kHz band
+        let peak_band = 7; // 1 kHz peak band
+        let level1 = frame1[peak_band];
+        assert!(level1 > 0.8, "initial 1 kHz tone should produce high level");
 
-        // Push silence
+        // Step down to silence
         analyzer.push_samples(&vec![0.0f32; FFT_SIZE]);
         let frame2 = analyzer.next_frame().expect("frame 2");
-        let level2 = frame2[5];
+        let level2 = frame2[peak_band];
 
-        // With DECAY=0.12, level should decrease but not to zero immediately
         assert!(level2 < level1, "level should decay");
         assert!(level2 > 0.0, "level should not drop to zero instantly");
+        assert!((level2 - level1 * (1.0 - DECAY)).abs() < 1e-4);
 
-        // Push strong again
+        // Step back up to strong signal
         analyzer.push_samples(&strong);
         let frame3 = analyzer.next_frame().expect("frame 3");
-        let level3 = frame3[5];
+        let level3 = frame3[peak_band];
 
-        // With ATTACK=0.50, level should increase
         assert!(level3 > level2, "level should attack");
     }
 
     #[test]
+    fn hop_cadence_prevents_repeated_frames() {
+        let mut analyzer = SpectrumAnalyzer::new(SpectrumConfig::default());
+        let chunk = vec![0.0f32; HOP];
+
+        // First 1024 samples (< FFT_SIZE): no frame yet
+        assert!(!analyzer.push_samples(&chunk));
+        assert!(analyzer.next_frame().is_none());
+
+        // Second 1024 samples (reaches 2048): exactly one frame
+        assert!(analyzer.push_samples(&chunk));
+        assert!(analyzer.next_frame().is_some());
+        assert!(analyzer.next_frame().is_none());
+
+        // Third 1024 samples (+HOP): exactly one frame
+        assert!(analyzer.push_samples(&chunk));
+        assert!(analyzer.next_frame().is_some());
+        assert!(analyzer.next_frame().is_none());
+    }
+
+    #[test]
     fn quantize_span_monotonic() {
-        assert_eq!(quantize_span(0.0), 0);
-        assert_eq!(quantize_span(1.0), 4);
+        assert_eq!(quantize_span(0.0, 8), 0);
+        assert_eq!(quantize_span(1.0, 8), 4);
         for i in 1..10 {
-            let a = quantize_span(i as f32 / 10.0);
-            let b = quantize_span((i + 1) as f32 / 10.0);
+            let a = quantize_span(i as f32 / 10.0, 8);
+            let b = quantize_span((i + 1) as f32 / 10.0, 8);
             assert!(b >= a, "quantize_span must be monotonic");
         }
     }
 
     #[test]
     fn active_rows_symmetric() {
-        // span=0 -> no active rows (center only)
-        let (top, bot) = active_rows(0);
+        let (top, bot) = active_rows(0, 8);
         assert_eq!(top, 4);
         assert_eq!(bot, 3);
 
-        // span=4 -> all rows
-        let (top, bot) = active_rows(4);
+        let (top, bot) = active_rows(4, 8);
         assert_eq!(top, 0);
         assert_eq!(bot, 7);
 
-        // span=2 -> rows 2..5
-        let (top, bot) = active_rows(2);
+        let (top, bot) = active_rows(2, 8);
         assert_eq!(top, 2);
         assert_eq!(bot, 5);
+    }
+
+    #[test]
+    fn custom_band_count_is_respected() {
+        let config = SpectrumConfig {
+            bands: 20,
+            rows: 10,
+            ..SpectrumConfig::default()
+        };
+        let mut analyzer = SpectrumAnalyzer::new(config);
+        analyzer.push_samples(&vec![0.0f32; FFT_SIZE]);
+        let bands = analyzer.next_frame().expect("frame");
+        assert_eq!(bands.len(), 20);
+        assert_eq!(quantize_span(1.0, 10), 5);
+        assert_eq!(active_rows(5, 10), (0, 9));
     }
 }

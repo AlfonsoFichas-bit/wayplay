@@ -56,7 +56,7 @@ Consecuencias: descubrir los nombres `org.mpris.MediaPlayer2.*` directamente en 
 | Utilidades | `pw-cat`, `parec`, `pactl`, `wpctl` disponibles |
 | `cava` | No instalado |
 
-La captura del visualizador se hará con `parec` sobre `<sink>.monitor`, sin instalar nada adicional.
+La captura del visualizador se hace con `parec` sobre `<sink>.monitor`, sin instalar nada adicional.
 
 ## Fuentes
 
@@ -71,7 +71,7 @@ Se usará `JetBrainsMono Nerd Font Mono` para texto y glifos de control.
 
 | Dependencia | Estado |
 | --- | --- |
-| `cargo` / `rustc` | **No instalados** → instalar con `rustup` |
+| `cargo` / `rustc` | Instalados con rustup (1.100.1) |
 | `cc` | `/usr/bin/cc` |
 | `pkg-config` | `/usr/bin/pkg-config` |
 | `cmake` | No instalado (no necesario con renderer `tiny-skia`) |
@@ -84,7 +84,7 @@ Se usará `JetBrainsMono Nerd Font Mono` para texto y glifos de control.
 | --- | --- | --- |
 | `iced_layershell` | 0.19.1 | Actualizada 2026-07-12; depende de `iced` 0.14 |
 | `smithay-client-toolkit` | 0.21.1 | Alternativa descartada; actualizada 2026-07-23 |
-| `zbus` | 6.5.0 / 5.19.0 | Se fijará la compatible con la API usada |
+| `zbus` | 6.6.0 | Fijada en `Cargo.lock` con la API usada |
 | `iced` | 0.14 | Requerida por `iced_layershell` 0.19.1 |
 
 La documentación de `zbus` confirmó el patrón `#[proxy]`, propiedades en caché y streams `receive_<prop>_changed()`.

@@ -33,22 +33,30 @@ Superficie de 640×172 píxeles lógicos, anclada abajo a la derecha con 24 px d
 
 ## Superficie layer-shell
 
-La ventana se crea con `iced_layershell::application` y `LayerShellSettings`:
+La ventana se crea con `iced_layershell::daemon` y `LayerShellSettings` a partir de `config.toml`:
 
 ```rust
-use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 
+let start_mode = if config.output.eq_ignore_ascii_case("all") {
+    StartMode::AllScreens
+} else {
+    StartMode::TargetScreen(config.output.clone())
+};
+
 Settings {
+    default_font: Font::with_name(font_name),
+    default_text_size: iced::Pixels(config.font_size as f32),
     layer_settings: LayerShellSettings {
-        layer: Layer::Bottom,
+        layer: config.layer,
         anchor: Anchor::Bottom | Anchor::Right,
-        size: Some((640, 172)),
+        size: Some((config.width, config.height)),
+        margin: (0, config.margin[0], config.margin[1], 0),
         exclusive_zone: 0,
         keyboard_interactivity: KeyboardInteractivity::None,
-        start_mode: StartMode::Background,
-        // margen, output y demás campos según la API exacta de 0.19.1
-        ..Default::default()
+        start_mode,
+        events_transparent: false,
     },
     ..Default::default()
 }
@@ -58,8 +66,9 @@ Notas:
 
 - `exclusive_zone = 0`: no reserva espacio; las ventanas pueden ocupar toda la pantalla.
 - `KeyboardInteractivity::None`: el widget nunca roba el teclado.
-- `Layer::Bottom`: por encima de `swaybg`, por debajo de las ventanas.
-- El margen derecho/inferior y la salida se confirman contra la documentación de la versión fijada.
+- `Layer::Bottom` por defecto: por encima de `swaybg`, por debajo de las ventanas. `layer = "top"` lo sube a HUD.
+- El margen `[derecha, abajo]` se mapea a `(top, right, bottom, left) = (0, right, bottom, 0)`.
+- `output = "all"` usa `StartMode::AllScreens`; el nombre de una salida usa `StartMode::TargetScreen` y se valida con `swaymsg -t get_outputs -r`.
 
 ## Región de entrada y controles
 
@@ -132,4 +141,4 @@ fn view(state: &State) -> Element<Message> {
 
 - El equipo está a `scale = 1.0`, así que la primera versión usa píxeles lógicos = físicos.
 - Para escalas fraccionarias se usará la escala de la salida y se ajustará el tamaño del buffer.
-- Multi-monitor: una superficie por salida (`output = "all"`, planificado). El visualizador se comparte entre superficies para no capturar audio dos veces.
+- Multi-monitor: una superficie por salida (`output = "all"`). El visualizador se comparte entre superficies para no capturar audio dos veces; la región de entrada de los controles solo se aplica a la primera.

@@ -1,6 +1,6 @@
 # Configuración
 
-Wayplay leerá `~/.config/wayplay/config.toml`. Si el archivo no existe o una clave no es válida, se usan los valores por defecto y se registra un aviso.
+El parser de `~/.config/wayplay/config.toml` está implementado en `src/config.rs` y conectado al runtime desde la Fase 4: si el archivo no existe o una clave no es válida, se usan los valores por defecto y se registra un aviso. En el repo hay una copia comentada en `config/config.toml` que sirve de plantilla.
 
 ## Archivo por defecto
 
@@ -8,7 +8,7 @@ Wayplay leerá `~/.config/wayplay/config.toml`. Si el archivo no existe o una cl
 # ~/.config/wayplay/config.toml
 
 # Salida donde se dibuja el widget.
-# "eDP-1" | "all" (planificado para multi-monitor)
+# "eDP-1" | "all" (una superficie por salida conectada)
 output = "eDP-1"
 
 # Tamaño de la tarjeta en píxeles lógicos.
@@ -72,7 +72,7 @@ poll_position_ms = 1000
 
 | Clave | Tipo | Defecto | Descripción |
 | --- | --- | --- | --- |
-| `output` | string | `"eDP-1"` | Salida de Sway. `"all"` queda planificado. |
+| `output` | string | `"eDP-1"` | Salida de Sway. `"all"` crea una superficie por salida conectada. |
 | `width`, `height` | u32 | `640`, `172` | Tamaño lógico de la superficie VFD. |
 | `margin` | `[i32; 2]` | `[24, 24]` | Derecha e inferior. |
 | `layer` | string | `"bottom"` | `bottom`, `top` o `background`. |
@@ -100,13 +100,19 @@ poll_position_ms = 1000
 
 ## Resolución de tema
 
-Orden de prioridad:
+`Config::resolve_palette` aplica este orden:
 
-1. Si `theme = "custom"` (o se definen colores explícitos en `config.toml`), usar los colores de `config.toml` completando los faltantes con la paleta VFD.
-2. Si `theme = "waybar"`, leer `@define-color` de `~/.config/waybar/colors.css`.
+1. Si hay cualquier color explícito en `config.toml` (o `theme = "custom"`), usar los colores del archivo y completar los que falten con la paleta VFD.
+2. Si `theme = "waybar"` y no hay colores explícitos, leer los `@define-color` de `~/.config/waybar/colors.css`. Se usan `background_color`/`theme_bg_color`/`theme_base_color` para el fondo, `theme_text_color`/`theme_fg_color` para el texto y `theme_selected_bg_color`/`accent_color`/`error_color` para el acento; `ghost` y `muted` se derivan mezclando fondo y texto.
 3. Por defecto (`theme = "vfd"`), usar la paleta VFD (`#000808`, `#081c1c`, `#70f4e4`, `#2d7a72`, `#fc40b0`).
 
-El parser de `colors.css` debe ignorar comentarios y variables desconocidas. El theme switcher de Manjaro puede cambiar ese archivo en caliente; cuando se usa `theme = "waybar"`, el cambio se aplica al reiniciar Wayplay.
+El parser de `colors.css` ignora comentarios y variables desconocidas. El theme switcher de Manjaro puede cambiar ese archivo en caliente; cuando se usa `theme = "waybar"`, el cambio se aplica al reiniciar Wayplay.
+
+## Multi-monitor
+
+Con `output = "all"` se crea una superficie layer-shell por cada salida conectada. La tarjeta se dibuja igual en todas. Limitación conocida: la región de entrada que habilita los botones se aplica a la primera superficie; en las demás la tarjeta es click-through. Para controlar qué pantalla recibe clics, usar el nombre explícito de la salida (`output = "eDP-1"`, `output = "HDMI-A-1"`, etc.).
+
+Al arrancar se valida el nombre contra `swaymsg -t get_outputs -r`; si no existe se registra un aviso y se intenta crear la superficie igualmente. `all` siempre es válido.
 
 ## Ejemplos
 
@@ -142,16 +148,29 @@ player = "vivaldi.instance2"
 
 ## Validación
 
-Al arrancar, Wayplay debe:
+El parser de `src/config.rs` aplica estas reglas:
 
-- Rechazar `width`/`height` menores que 64 px.
-- Ajustar `opacity` al rango `0.0..=1.0`.
-- Validar que `layer` sea uno de los valores permitidos.
-- Verificar que `output` exista en `swaymsg -t get_outputs`; si no, registrar un error y no crear superficie.
-- Crear `art_cache_dir` si no existe.
+- Rechaza `width`/`height` menores que 64 px.
+- Ajusta `opacity` al rango `0.0..=1.0`.
+- Valida que `layer`, `theme`, `art_style` y los colores hexadecimales sean correctos.
+- Comprueba tipos y rangos del resto de claves, ignorando las desconocidas con un aviso.
+- Limita `poll_position_ms` a `100..=60000`, `visualizer_bars` a `1..=64`, `visualizer_rows` a `2..=32` y `visualizer_fps` a `1..=120`.
 
-La recarga en caliente con `notify` queda para la fase de pulido; reiniciar el servicio es suficiente al principio:
+El runtime aplica la configuración al arrancar. La recarga en caliente con `notify` queda como mejora opcional; reiniciar el servicio es suficiente:
 
 ```bash
 systemctl --user restart wayplay
 ```
+
+## Instalar la configuración
+
+La plantilla del repo se copia a la ruta de usuario:
+
+```bash
+mkdir -p ~/.config/wayplay
+cp config/config.toml ~/.config/wayplay/config.toml
+# editar y reiniciar
+systemctl --user restart wayplay
+```
+
+Si `XDG_CONFIG_HOME` está definido, la ruta es `$XDG_CONFIG_HOME/wayplay/config.toml`. La caché de portadas se crea en `art_cache_dir` (`~/.cache/wayplay/art` por defecto) la primera vez que hace falta.
